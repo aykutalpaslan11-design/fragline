@@ -1,5 +1,6 @@
 // Main menu UI: auth, play, inventory (+ case opening + inspect), career, settings.
 import { ITEMS, CASES, RARITIES, caseOdds, caseItemList, wearName, itemDisplay, KNIFE_IDS } from '../data/items.js';
+import { renderSettingsPanel } from './settingsui.js';
 import { xpForLevel, TITLES, BADGES, MILESTONES, nextMilestone } from '../data/progression.js';
 import { MAP_DEFS, createMapData, renderRadar } from '../render/maps.js';
 import { settings, saveSettings, resetSettings, drawCrosshair } from '../settings.js';
@@ -10,6 +11,8 @@ import { CONFIG } from '../config.js';
 const $ = (id) => document.getElementById(id);
 const showScreen = (id) => document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('active', s.id === 'screen-' + id));
 function toast(msg, ms = 3500) { const d = document.createElement('div'); d.className = 'toast'; d.innerHTML = msg; $('toasts').appendChild(d); setTimeout(() => d.remove(), ms); }
+
+const confirmFriendRemove = (name) => window.confirm(`Remove ${name} from your friends?`);
 
 export class Menu {
   constructor(app) {
@@ -59,7 +62,17 @@ export class Menu {
   // ------------------------------------------------------------ nav + chip
   bindNav() {
     document.querySelectorAll('.nav-btn').forEach((b) => b.onclick = () => { audio.play('click'); this.openTab(b.dataset.tab); });
-    $('btn-logout').onclick = async () => { await this.app.backend.signOut(); this.app.cancelQueue(); this.app.showAuth(); };
+    $('btn-logout').onclick = () => this.app.signOut();
+    $('fr-add').onsubmit = async (e) => {
+      e.preventDefault();
+      const name = $('fr-name').value.trim(); if (!name) return;
+      const msg = $('fr-msg'); msg.className = 'fr-msg'; msg.textContent = 'Sending…';
+      try {
+        const r = await this.app.social.addFriend(name);
+        msg.textContent = { sent: `Request sent to ${name}.`, accepted: `You and ${name} are now friends!`, already: `You are already friends with ${name}.`, pending: `You already sent ${name} a request.` }[r] || 'Done.';
+        $('fr-name').value = '';
+      } catch (err) { msg.className = 'fr-msg err'; msg.textContent = err.message || String(err); }
+    };
     $('queue-cancel').onclick = () => { this.app.cancelQueue(); this.queueStop(); };
   }
   openTab(tab) {
@@ -69,6 +82,7 @@ export class Menu {
     if (tab === 'inventory') { this.renderInventory(); setTimeout(() => this.app.backend.markSeen?.().then(() => { this.app.inventory.forEach((i) => delete i.isNew); this.renderChip(); }), 1500); }
     if (tab === 'career') this.renderCareer();
     if (tab === 'settings') this.renderSettings();
+    if (tab === 'friends') { this._frHtml = this._lobbyHtml = null; this.renderSocial(); this.app.social?.refreshFriends(); }
   }
   renderAll() { this.renderChip(); this.renderPlay(); this.openTab(this.tab || 'play'); }
   renderChip() {
@@ -114,12 +128,94 @@ export class Menu {
     $('online-hint').innerHTML = this.app.backend.kind === 'local'
       ? 'Offline mode: the queue only finds players in <b>other tabs of this browser</b> (great for testing). Add Supabase keys to play with friends across the internet.'
       : 'Matches are hosted by one of the players (peer-to-peer), so there are no server costs.';
-    $('btn-go').textContent = this.app.mm ? 'SEARCHING…' : 'GO';
+    const so = this.app.social, party = so?.inParty, member = so?.lobby && !so.isLeader;
+    $('btn-go').textContent = member ? (so.lobby.queue?.searching ? 'LEADER IS SEARCHING…' : `WAITING FOR ${escapeHtml(so.lobby.leaderName || 'LEADER').toUpperCase()}`) : this.app.mm ? 'SEARCHING…' : party ? (o.kind === 'bots' ? 'PLAY WITH LOBBY' : 'QUEUE WITH LOBBY') : 'GO';
+    $('btn-go').disabled = !!member;
+    if (party && so.isLeader) so.shareOpts({ kind: o.kind, mode: o.mode, size: o.size, mapId: o.mapId, difficulty: o.difficulty, team: o.team, split: !!so.lobby.opts?.split });
+    this.renderLobbyStrip();
     $('btn-go').onclick = () => {
       audio.initAudio(); audio.play('click');
       if (o.kind === 'bots') this.app.startBots({ mode: o.mode, size: o.size, mapId: o.mapId, difficulty: o.difficulty, team: o.team });
       else if (!this.app.mm) { this.queueStart(); this.app.queue({ mode: o.mode, size: o.size, mapId: o.mapId, fillBots: o.fillBots }); }
     };
+  }
+  // ------------------------------------------------------------ friends + lobby
+  renderSocial() {
+    const so = this.app.social;
+    const incoming = so ? so.friends.filter((f) => f.state === 'incoming').length + so.invites.length : 0;
+    $('nav-fr-badge').textContent = incoming; $('nav-fr-badge').classList.toggle('hidden', !incoming);
+    this.renderLobbyStrip();
+    if (this.tab === 'play') { const b = $('btn-go'); if (so?.lobby && !so.isLeader) { b.disabled = true; b.textContent = so.lobby.queue?.searching ? 'LEADER IS SEARCHING…' : `WAITING FOR ${(so.lobby.leaderName || 'LEADER').toUpperCase()}`; } else if (b.disabled) { b.disabled = false; this.renderPlay(); } }
+    if (this.tab !== 'friends' || !so) return;
+    const av = (name, st) => `<div class="av">${escapeHtml(name[0].toUpperCase())}<span class="dot ${st === 'offline' ? '' : st === 'game' ? 'game' : st === 'lobby' ? 'lobby' : 'on'}"></span></div>`;
+    const stTxt = { menu: 'Online', lobby: 'In a lobby', queue: 'Searching', game: 'In a match', offline: 'Offline' };
+    // lobby
+    const L = so.lobby;
+    const lobbyHtml = L
+      ? `<div class="lobby-members">${L.members.map((m) => `<div class="fr-row">${av(m.username, 'menu')}<div class="nm"><b>${escapeHtml(m.username)}${m.leader ? ' <span style="color:var(--accent)">★ leader</span>' : ''}</b><small>Level ${m.level}${m.uid === so.myId ? ' · you' : ''}</small></div>${so.isLeader && m.uid !== so.myId ? `<button class="btn btn-ghost" data-kick="${m.uid}">Remove</button>` : ''}</div>`).join('')}</div>
+         <div style="display:flex;gap:8px;margin-top:10px"><button class="btn" id="lobby-play">Go to Play</button><button class="btn btn-danger" id="lobby-leave">${so.isLeader ? 'Close lobby' : 'Leave lobby'}</button></div>
+         <div class="fr-empty">${so.isLeader ? 'You lead: pick a mode on the Play tab and press GO. Everyone here joins the same match.' : `Waiting for ${escapeHtml(L.leaderName || 'the leader')} to start.`}</div>`
+      : `<div class="fr-empty">You are not in a lobby. Invite an online friend to start one — up to 5 players.</div>`;
+    // only touch the DOM when something changed (presence updates arrive every second)
+    if (this._lobbyHtml !== lobbyHtml) {
+      this._lobbyHtml = lobbyHtml; $('fr-lobby').innerHTML = lobbyHtml;
+      $('lobby-leave')?.addEventListener('click', () => so.leaveLobby(true));
+      $('lobby-play')?.addEventListener('click', () => this.openTab('play'));
+      $('fr-lobby').querySelectorAll('[data-kick]').forEach((b) => b.onclick = () => so.kick(b.dataset.kick));
+    }
+    // list
+    const fr = so.friends;
+    const friends = fr.filter((f) => f.state === 'friend').sort((a, b) => (so.isOnline(b.id) - so.isOnline(a.id)) || a.username.localeCompare(b.username));
+    const inc = fr.filter((f) => f.state === 'incoming'), out = fr.filter((f) => f.state === 'outgoing');
+    const inLobby = new Set((L?.members || []).map((m) => m.uid));
+    let html = '';
+    if (so.friendErr) html += `<div class="fr-msg err">${escapeHtml(so.friendErr)}</div>`;
+    if (so.invites.length) html += `<div class="fr-sec">Lobby invites</div>` + so.invites.map((m, i) => `<div class="fr-row">${av(m.from.username, 'lobby')}<div class="nm"><b>${escapeHtml(m.from.username)}</b><small>invited you to their lobby</small></div><button class="btn btn-go" data-inv-acc="${i}">Join</button><button class="btn btn-ghost" data-inv-dec="${i}">✕</button></div>`).join('');
+    if (inc.length) html += `<div class="fr-sec">Friend requests</div>` + inc.map((f) => `<div class="fr-row">${av(f.username, so.statusOf(f.id))}<div class="nm"><b>${escapeHtml(f.username)}</b><small>Level ${f.level} · wants to be friends</small></div><button class="btn btn-go" data-acc="${f.id}">Accept</button><button class="btn btn-ghost" data-dec="${f.id}">Decline</button></div>`).join('');
+    html += `<div class="fr-sec">Friends · ${friends.filter((f) => so.isOnline(f.id)).length} online</div>`;
+    html += friends.length ? friends.map((f) => {
+      const st = so.statusOf(f.id), on = st !== 'offline';
+      const canInvite = on && !inLobby.has(f.id) && st !== 'game' && (!L || so.isLeader);
+      return `<div class="fr-row">${av(f.username, st)}<div class="nm"><b>${escapeHtml(f.username)}</b><small>Level ${f.level} · ${inLobby.has(f.id) ? 'In your lobby' : stTxt[st] || 'Online'}</small></div>${canInvite ? `<button class="btn btn-go" data-invite="${f.id}">Invite</button>` : ''}<button class="btn btn-ghost" data-rm="${f.id}" title="Remove friend">✕</button></div>`;
+    }).join('') : `<div class="fr-empty">No friends yet. Add someone by their username.</div>`;
+    if (out.length) html += `<div class="fr-sec">Sent requests</div>` + out.map((f) => `<div class="fr-row">${av(f.username, 'offline')}<div class="nm"><b>${escapeHtml(f.username)}</b><small>Waiting for them to accept</small></div><button class="btn btn-ghost" data-rm="${f.id}">Cancel</button></div>`).join('');
+    if (this._frHtml === html) return;
+    this._frHtml = html;
+    $('fr-list').innerHTML = html;
+    $('fr-count').textContent = friends.length ? `${friends.length}` : '';
+    const L2 = $('fr-list');
+    const act = (sel, f) => L2.querySelectorAll(sel).forEach((b) => b.onclick = async () => { b.disabled = true; try { await f(b); } catch (e) { toast(e.message || String(e)); } b.disabled = false; });
+    act('[data-acc]', (b) => so.respond(b.dataset.acc, true));
+    act('[data-dec]', (b) => so.respond(b.dataset.dec, false));
+    act('[data-rm]', async (b) => { const f = fr.find((x) => x.id === b.dataset.rm); if (f?.state === 'friend' && !confirmFriendRemove(f.username)) return; await so.remove(b.dataset.rm); });
+    act('[data-invite]', async (b) => { await so.invite(b.dataset.invite); b.textContent = 'Invited'; toast('Invite sent.'); });
+    act('[data-inv-acc]', async (b) => { const m = so.invites[+b.dataset.invAcc]; if (m) { await so.acceptInvite(m); this.openTab('play'); } });
+    act('[data-inv-dec]', (b) => { const m = so.invites[+b.dataset.invDec]; if (m) so.declineInvite(m); });
+  }
+  renderLobbyStrip() {
+    const so = this.app.social, el = $('lobby-strip'); if (!el) return;
+    if (!so?.lobby) { el.classList.add('hidden'); this._stripHtml = ''; return; }
+    const L = so.lobby;
+    el.classList.remove('hidden');
+    const html = `<span>Lobby</span>${L.members.map((m) => `<span class="mem${m.leader ? ' lead' : ''}"><b>${escapeHtml(m.username)}</b><small>${m.level}</small></span>`).join('')}<span class="grow"></span>`
+      + (so.isLeader && L.members.length > 1 && this.playOpts.kind === 'bots' && this.playOpts.mode !== 'dm' ? `<label><input type="checkbox" id="lobby-split" ${L.opts?.split ? 'checked' : ''}> Split teams</label>` : '')
+      + `<button class="btn btn-ghost" id="lobby-strip-leave">${so.isLeader ? 'Close' : 'Leave'}</button>`;
+    if (this._stripHtml === html) return;
+    this._stripHtml = html; el.innerHTML = html;
+    $('lobby-strip-leave').onclick = () => so.leaveLobby(true);
+    const sp = $('lobby-split'); if (sp) sp.onchange = () => { L.opts = { ...(L.opts || {}), split: sp.checked }; so.shareOpts(L.opts); };
+  }
+  showInvite(m) {
+    const so = this.app.social;
+    const card = document.createElement('div'); card.className = 'invite-card';
+    card.innerHTML = `<div><b>${escapeHtml(m.from.username)}</b> invited you to their lobby.</div><div class="row"><button class="btn btn-go">Join</button><button class="btn btn-ghost">Not now</button></div>`;
+    const [yes, no] = card.querySelectorAll('button');
+    const close = () => card.remove();
+    yes.onclick = async () => { close(); try { await so.acceptInvite(m); this.openTab('play'); toast(`Joined ${escapeHtml(m.from.username)}'s lobby.`); } catch (e) { toast(e.message); } };
+    no.onclick = () => { close(); so.declineInvite(m); };
+    $('invites').appendChild(card);
+    audio.play('click');
+    setTimeout(close, 60000);
   }
   queueStart() {
     this.qStart = Date.now(); $('queue-bar').classList.remove('hidden');
@@ -309,54 +405,6 @@ export class Menu {
 
   // ------------------------------------------------------------ settings
   renderSettings() {
-    const S = settings;
-    const range = (key, label, min, max, step, fmt = (v) => v) => `<div class="set-row"><span>${label}</span><span style="display:flex;align-items:center;gap:8px"><input type="range" min="${min}" max="${max}" step="${step}" value="${key.split('.').reduce((o, k) => o[k], S)}" data-k="${key}"><span class="val" data-v="${key}">${fmt(key.split('.').reduce((o, k) => o[k], S))}</span></span></div>`;
-    const check = (key, label) => `<div class="set-row"><span>${label}</span><input type="checkbox" data-k="${key}" ${key.split('.').reduce((o, k) => o[k], S) ? 'checked' : ''}></div>`;
-    $('settings').innerHTML = `
-      <div class="card"><div class="card-title">Mouse & view</div>
-        ${range('sens', 'Sensitivity', 0.2, 6, 0.05, (v) => (+v).toFixed(2))}
-        ${check('invertY', 'Invert mouse')}
-        ${range('fov', 'Field of view', 60, 95, 1)}
-        ${range('vmFov', 'Weapon field of view', 45, 75, 1)}
-        ${check('bob', 'Weapon bobbing')}
-        <div class="card-title" style="margin-top:18px">Graphics</div>
-        <div class="set-row"><span>Quality <small style="color:#8b97a8">(reload to apply)</small></span><select data-k="quality">${['auto', 'low', 'medium', 'high'].map((q) => `<option ${S.quality === q ? 'selected' : ''}>${q}</option>`).join('')}</select></div>
-        ${range('renderScale', 'Render scale (lower = more FPS)', 0.5, 1, 0.05, (v) => Math.round(v * 100) + '%')}
-        ${check('showFps', 'Show FPS')}
-        <div class="card-title" style="margin-top:18px">Audio</div>
-        ${range('volume', 'Master volume', 0, 1, 0.05, (v) => Math.round(v * 100) + '%')}
-        <button class="btn" id="set-reset" style="margin-top:14px">Reset to defaults</button>
-      </div>
-      <div class="card"><div class="card-title">Crosshair</div>
-        <div style="display:flex;gap:18px;align-items:flex-start"><div class="xh-preview"><canvas id="xh-prev" width="120" height="120"></canvas></div>
-        <div style="flex:1">
-          <div class="set-row"><span>Color</span><input type="color" data-k="xh.color" value="${S.xh.color}"></div>
-          ${range('xh.size', 'Length', 1, 14, 0.5)}
-          ${range('xh.gap', 'Gap', -2, 10, 0.5)}
-          ${range('xh.thick', 'Thickness', 0.5, 5, 0.5)}
-          ${check('xh.dot', 'Center dot')}
-          ${check('xh.outline', 'Outline')}
-          ${check('xh.dynamic', 'Expands when moving / shooting')}
-        </div></div>
-        <div class="card-title" style="margin-top:18px">Your loadout</div>
-        <div id="loadout-list" style="font-size:13px;line-height:1.8;color:#c7d0dc"></div>
-      </div>`;
-    const setDeep = (k, v) => { const parts = k.split('.'); let o = S; while (parts.length > 1) o = o[parts.shift()]; o[parts[0]] = v; };
-    const redraw = () => drawCrosshair($('xh-prev'), S.xh, 0);
-    $('settings').querySelectorAll('[data-k]').forEach((el) => {
-      const k = el.dataset.k;
-      el.oninput = el.onchange = () => {
-        const v = el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value : el.value;
-        setDeep(k, v); saveSettings();
-        const lab = $('settings').querySelector(`[data-v="${k}"]`); if (lab) lab.textContent = k === 'volume' || k === 'renderScale' ? Math.round(v * 100) + '%' : k === 'sens' ? v.toFixed(2) : v;
-        if (k === 'volume') { audio.setVolume(v); audio.play('click'); }
-        redraw();
-      };
-    });
-    $('set-reset').onclick = () => { resetSettings(); audio.setVolume(settings.volume); this.renderSettings(); };
-    redraw();
-    const lo = this.app.profile.loadout || {};
-    const rows = Object.entries(lo).map(([slot, id]) => { const it = this.app.inventory.find((i) => i.id === id); return it ? `<div>• ${escapeHtml(itemDisplay(it).name)}</div>` : ''; }).join('');
-    $('loadout-list').innerHTML = rows || 'Default skins. Equip items from your inventory.';
+    renderSettingsPanel($('settings'), {});
   }
 }

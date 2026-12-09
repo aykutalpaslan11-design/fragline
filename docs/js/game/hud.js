@@ -26,6 +26,7 @@ export class Hud {
     this.el.buy.classList.add('hidden'); this.el.sb.classList.add('hidden');
     this.radarT = 0;
   }
+  settingsChanged() { this.el.fps.classList.toggle('hidden', !settings.showFps); this.xhSpread = -1; }
   set(k, el, v) { if (this.last[k] !== v) { this.last[k] = v; el.textContent = v; } }
   message(text, sub = '', dur = 3, color = '#fff') {
     this.el.msg.textContent = text; this.el.msg.style.color = color; this.msgUntil = performance.now() + dur * 1000;
@@ -118,7 +119,7 @@ export class Hud {
       const html = `${target ? `Spectating <b>${escapeHtml(target.name)}</b>` : ''}${k ? `<br><small>Killed by ${escapeHtml(k.name)}${k.health != null ? ` (${k.health} HP left)` : ''}</small>` : ''}${left ? '<br>' + left : ''}${target ? '<br><small>Click to switch player</small>' : ''}`;
       if (this.last.spec !== html) { this.last.spec = html; E.spec.innerHTML = html; }
     } else E.spec.classList.add('hidden');
-    if (settings.showFps) this.set('fps', E.fps, `${st.fps} fps`);
+    if (settings.showFps) this.set('fps', E.fps, `${st.fps} fps` + (g.showPos && me ? `  pos ${me.pos.x.toFixed(1)} ${me.pos.y.toFixed(1)} ${me.pos.z.toFixed(1)}  speed ${Math.hypot(me.vel.x, me.vel.z).toFixed(1)}` : ''));
     if (g.net) { E.net.classList.remove('hidden'); this.set('net', E.net, g.net.statusText()); }
     // radar at 15 Hz
     this.radarT -= dt;

@@ -1,21 +1,90 @@
 // First-person weapon + arms, drawn in its own scene so it never clips into walls.
+// Guns are the anchor: each hand grasps a marker on the gun (pistol grip, handguard, magazine).
+// Knives and grenades sit in the right hand instead, so they can spin, flip and fly out of it.
+// Arms are rigged (render/fparms.js): IK places the elbows, fingers curl around each grip.
 import * as THREE from 'three';
 import { buildWeapon, buildArms, makeArm } from '../render/models.js';
+import { FPArm, HANDS, mixHands, hasFPArms, handFrame } from '../render/fparms.js';
 import { WEAPONS } from '../data/weapons.js';
 import { makeSpriteTexture } from '../render/textures.js';
 import { clamp } from '../util.js';
 
+// where the weapon (or the knife hand) sits in front of the camera
 const POSE = {
-  rifle: { pos: [0.125, -0.15, -0.37], rot: [0.02, 0.07, -0.04], s: 0.82 },
-  smg: { pos: [0.12, -0.14, -0.33], rot: [0.02, 0.07, -0.04], s: 0.9 },
-  sniper: { pos: [0.13, -0.155, -0.4], rot: [0.02, 0.06, -0.04], s: 0.8 },
-  pistol: { pos: [0.1, -0.12, -0.3], rot: [0.02, 0.08, 0.0], s: 0.95 },
-  knife: { pos: [0.12, -0.13, -0.22], rot: [0.3, 0.25, -0.25], s: 1.15 },
-  grenade: { pos: [0.11, -0.13, -0.23], rot: [0.1, 0.0, 0.0] },
-  bomb: { pos: [0.04, -0.16, -0.27], rot: [0.5, 0.0, 0.0] },
+  rifle: { pos: [0.12, -0.145, -0.4], rot: [0.03, 0.06, -0.03], s: 0.8, sh: { R: [0.24, -0.3, 0.1], L: [-0.12, -0.36, -0.14] } },
+  smg: { pos: [0.11, -0.14, -0.37], rot: [0.03, 0.07, -0.03], s: 0.88, sh: { R: [0.23, -0.3, 0.1], L: [-0.14, -0.36, -0.06] } },
+  sniper: { pos: [0.125, -0.15, -0.41], rot: [0.03, 0.05, -0.03], s: 0.78, sh: { R: [0.25, -0.3, 0.1], L: [-0.12, -0.36, -0.14] } },
+  pistol: { pos: [0.075, -0.12, -0.4], rot: [0.03, 0.08, 0.0], s: 0.95, sh: { R: [0.22, -0.3, 0.1], L: [-0.18, -0.32, 0.08] } },
+  knife: { pos: [0.14, -0.16, -0.38], rot: [-0.55, 0.3, 0.35], s: 1.0, sh: { R: [0.26, -0.3, 0.1], L: [-0.2, -0.4, 0.0] } },
+  grenade: { pos: [0.13, -0.16, -0.37], rot: [-0.3, 0.2, 0.2], s: 1.0, sh: { R: [0.26, -0.3, 0.1], L: [-0.2, -0.4, 0.0] } },
+  bomb: { pos: [0.0, -0.18, -0.38], rot: [0.45, 0.0, 0.0], s: 1.0, sh: { R: [0.22, -0.34, 0.06], L: [-0.22, -0.34, 0.06] } },
 };
+// pistol-grip lean (radians back from vertical) and where the grasp centre sits relative to the grip anchor
+const GRIP = {
+  ak47: [0.25, 0.004, -0.02], m4a1: [0.27, 0.002, -0.016], famas: [0.1, -0.002, -0.016], mp9: [0.2, 0.0, -0.012],
+  glock: [0.21, 0.003, -0.012], usp: [0.21, 0.003, -0.012], deagle: [0.17, 0.001, -0.012], awm: [0.17, 0.003, -0.018],
+};
+// how each knife sits in the fist (in the hand-socket frame: -Z = knuckles, -Y = palm, +X = toward the little finger)
+const KNIFE_HOLD = {
+  // blade out of the thumb side, edge toward the knuckles
+  tactical: { x: [-1, 0, 0], y: [0, 0, 1], off: [0.0, 0.0, 0.0] },
+  bayonet: { x: [-1, 0, 0], y: [0, 0, 1], off: [0.0, 0.0, 0.0] },
+  butterfly: { x: [-1, 0, 0], y: [0, 0, 1], off: [0.0, 0.0, 0.0] },
+  // karambit: index finger through the ring, blade out of the little-finger side curving forward
+  karambit: { x: [1, 0, 0], y: [0, 0, 1], off: [0.033, 0.0, 0.0], hand: 'ring' },
+};
+// socket orientation for knives/grenades: knuckles forward, palm facing left, little finger down
+const SOCKET_Q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, -Math.PI / 2));
+const SOCKET_QI = SOCKET_Q.clone().invert();
+const KNIFE_POSE = { karambit: { pos: [0.14, -0.1, -0.37], rot: [0.3, 0.45, 0.3], s: 1.0 } };
+// gun inspects rotate around the middle of the gun, not the grip (holder space, before scaling)
+const PIVOT = { rifle: [0, 0.035, -0.16], smg: [0, 0.035, -0.1], sniper: [0, 0.045, -0.2], pistol: [0, 0.04, -0.05] };
+// knife inspect keys: [t, pos, knuckle dir, palm dir] in camera space; null = the idle pose
+const KK = (t, p, f, n) => ({ t, p, f, n });
+// gun inspect keys: [t, centre position, muzzle dir, gun-up dir, left hand on (0..1)] in camera space; null = idle
+const GK = (t, c, m, u, l = 0) => ({ t, c, m, u, l });
+const GUN_KEYS = {
+  rifle: [GK(0, null, null, null, 1), GK(0.15, [0.0, -0.075, -0.5], [-0.82, 0.14, -0.55], [0.06, 1, -0.12], 1), GK(0.4, [0.0, -0.07, -0.5], [-0.76, 0.18, -0.62], [0.04, 1, -0.1], 1),
+    GK(0.47, [0.01, -0.07, -0.5], [-0.3, 0.2, -0.93], [0.1, 1, 0.2], 0), GK(0.6, [0.02, -0.075, -0.5], [0.72, 0.12, -0.68], [-0.15, 0.7, 0.7], 0), GK(0.84, [0.02, -0.075, -0.5], [0.66, 0.16, -0.73], [-0.12, 0.72, 0.68], 0), GK(1, null, null, null, 1)],
+  pistol: [GK(0, null, null, null, 1), GK(0.13, [0.02, -0.075, -0.36], [-0.8, 0.16, -0.58], [0.05, 1, -0.1], 0), GK(0.4, [0.02, -0.07, -0.36], [-0.74, 0.2, -0.64], [0.03, 1, -0.08], 0),
+    GK(0.55, [0.03, -0.075, -0.36], [0.55, 0.1, -0.83], [-0.25, 0.6, 0.75], 0), GK(0.84, [0.03, -0.075, -0.36], [0.5, 0.14, -0.85], [-0.22, 0.62, 0.74], 0), GK(1, null, null, null, 1)],
+};
+GUN_KEYS.smg = GUN_KEYS.rifle; GUN_KEYS.sniper = GUN_KEYS.rifle;
+const gunQ = (m, u) => { const z = V(m).normalize().negate(), y = V(u); y.addScaledVector(z, -y.dot(z)).normalize(); const x = new THREE.Vector3().crossVectors(y, z); return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z)); };
+const BACK = (p, tilt = 0) => KK(0, p, [-0.25 + tilt, 1, -0.25], [0.15, 0, -1]);   // back of the hand toward you, blade to the left
+const PALM = (p, tilt = 0) => KK(0, p, [0.25 + tilt, 1, -0.3], [-0.2, 0.0, 1]);     // palm toward you, blade to the right
+const at = (t, k) => ({ ...k, t });
+const KNIFE_KEYS = {
+  tactical: [KK(0, null), at(0.16, BACK([0.06, -0.1, -0.33])), at(0.42, BACK([0.055, -0.095, -0.33], 0.12)), at(0.6, PALM([0.06, -0.1, -0.33])),
+    at(0.84, PALM([0.065, -0.1, -0.33], -0.1)), KK(1, null)],
+  karambit: [KK(0, null), at(0.13, BACK([0.05, -0.08, -0.34])), at(0.72, BACK([0.05, -0.08, -0.34], 0.05)), at(0.82, PALM([0.06, -0.09, -0.33])),
+    at(0.92, PALM([0.065, -0.095, -0.33], -0.1)), KK(1, null)],
+  butterfly: [KK(0, null), at(0.1, BACK([0.05, -0.085, -0.34])), at(0.68, BACK([0.05, -0.085, -0.34], 0.06)), at(0.8, PALM([0.06, -0.095, -0.33])),
+    at(0.92, PALM([0.065, -0.1, -0.33], -0.1)), KK(1, null)],
+  bayonet: [KK(0, null), at(0.15, BACK([0.06, -0.1, -0.33])), at(0.3, BACK([0.055, -0.1, -0.33], 0.1)), at(0.36, BACK([0.055, -0.115, -0.33], 0.1)),
+    at(0.6, BACK([0.055, -0.1, -0.33], 0.05)), at(0.74, PALM([0.06, -0.1, -0.33])), at(0.9, PALM([0.065, -0.1, -0.33], -0.1)), KK(1, null)],
+};
+
 const ease = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 const bell = (t, a, b) => (t < a || t > b ? 0 : Math.sin(((t - a) / (b - a)) * Math.PI));
+const seg = (r, a, b) => smooth((r - a) / (b - a)); // 0 before a, 1 after b
+// keyframe track: rows [t, v0, v1, ...] -> interpolated values (smoothstep between keys)
+function track(K, r) {
+  let i = 0; while (i < K.length - 2 && r > K[i + 1][0]) i++;
+  const a = K[i], b = K[i + 1], f = smooth((r - a[0]) / Math.max(1e-6, b[0] - a[0]));
+  return a.slice(1).map((v, j) => v + (b[j + 1] - v) * f);
+}
+const V = (a) => new THREE.Vector3(...a);
+function marker(parent, p, f, n) { const m = new THREE.Object3D(); m.position.set(...p); handFrame(V(f), V(n), m.quaternion); parent.add(m); return m; }
+
+const SHOULDER = { R: new THREE.Vector3(), L: new THREE.Vector3() };
+const POLE = { R: new THREE.Vector3(0.55, -1, 0.15), L: new THREE.Vector3(-0.55, -1, 0.15) };
+// left hand resting just below the screen when it isn't on the weapon
+const L_REST = { p: new THREE.Vector3(-0.17, -0.46, -0.2), f: new THREE.Vector3(0.25, 0.35, -0.9), n: new THREE.Vector3(0.9, 0.1, 0.2) };
+
+const _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _f = new THREE.Vector3(), _n = new THREE.Vector3();
+const _p2 = new THREE.Vector3(), _f2 = new THREE.Vector3(), _n2 = new THREE.Vector3();
 
 export class ViewModel {
   constructor(envMap) {
@@ -33,56 +102,123 @@ export class ViewModel {
     this.flash = new THREE.Sprite(new THREE.SpriteMaterial({ map: makeSpriteTexture('flash'), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
     this.flash.visible = false; this.flash.scale.setScalar(0.12);
     this.flashUntil = 0;
+    this.rigged = hasFPArms();
+    if (this.rigged) {
+      this.armR = new FPArm('R', 'CT'); this.armL = new FPArm('L', 'CT');
+      this.root.add(this.armR.root, this.armL.root);
+    }
     this.arms = buildArms('CT');
+    this.lOn = 1; // how much the left hand is on the weapon (smoothed)
   }
-  setTeam(team) { if (team !== this.team) { this.team = team; this.arms = buildArms(team === 'T' ? 'T' : 'CT'); this.key = ''; } }
+  setTeam(team) {
+    if (team === this.team) return;
+    this.team = team;
+    if (this.rigged) { this.armR.setTeam(team || 'CT'); this.armL.setTeam(team || 'CT'); }
+    else { this.arms = buildArms(team === 'T' ? 'T' : 'CT'); this.key = ''; }
+  }
   setWeapon(id, skin) {
-    const key = id + '|' + JSON.stringify(skin || null) + '|' + this.team;
+    const key = id + '|' + JSON.stringify(skin || null) + (this.rigged ? '' : '|' + this.team);
     if (key === this.key) return false;
     this.key = key; this.weaponId = id;
     if (this.weapon) this.holder.remove(this.weapon);
+    if (this.socket) this.holder.remove(this.socket);
     const w = buildWeapon(id, skin);
     const W = WEAPONS[id];
     const type = W.type === 'grenade' ? 'grenade' : W.type === 'bomb' ? 'bomb' : W.type;
     this.type = type; this.pose = POSE[type] || POSE.rifle;
-    const U = w.userData, inner = U.inner, a = U.anchors;
-    this.armL = null;
-    // arms (in the weapon's profile space: x forward, y up, z right)
-    // knife: arm on the weapon root (profile p -> root (p.z, p.y, -p.x)) so the knife can spin in the hand
+    const U = w.userData;
+    if (U.knifeKind && KNIFE_POSE[U.knifeKind]) this.pose = { ...this.pose, ...KNIFE_POSE[U.knifeKind] };
+    this.U = U; this.parts = U.parts || {};
+    this.mR = this.mL = this.mMag = null; this.socket = null; this.knifeKind = U.knifeKind || null;
+    this.handR = HANDS.trigger; this.handL = HANDS.handguard;
+    w.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
+    if (this.rigged) this.rig(w, id, type, U);
+    else this.legacyArms(w, type, U);
+    if (U.anchors?.muzzle && type !== 'knife' && U.inner) { this.flash.position.set(U.anchors.muzzle[0] + 0.02, U.anchors.muzzle[1], 0); U.inner.add(this.flash); }
+    this.weapon = w;
+    if (!this.socket) this.holder.add(w);
+    this.anim = { draw: this.time, drawDur: W.draw || 0.6 };
+    this.pivotBase = U.inner ? U.inner.quaternion.clone() : null;
+    if (this.parts.mag) this.magBase = this.parts.mag.position.clone();
+    if (this.knifeKind) { this.knifeBase = { p: w.position.clone(), q: w.quaternion.clone() }; }
+    return true;
+  }
+  rig(w, id, type, U) {
+    const a = U.anchors || {};
+    if (type === 'knife' || type === 'grenade') {
+      // the hand is the anchor; the weapon sits in the fist
+      this.socket = new THREE.Group(); this.socket.quaternion.copy(SOCKET_Q); this.holder.add(this.socket);
+      this.mR = new THREE.Object3D(); this.socket.add(this.mR);
+      this.socket.add(w);
+      if (type === 'knife') {
+        const h = KNIFE_HOLD[this.knifeKind] || KNIFE_HOLD.tactical;
+        const x = V(h.x), y = V(h.y), z = new THREE.Vector3().crossVectors(x, y);
+        w.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+        // undo the pivot's own +90° turn so profile axes map straight onto the socket
+        w.quaternion.multiply(U.inner.quaternion.clone().invert());
+        w.position.set(...h.off);
+        this.handR = HANDS[h.hand || 'knife'];
+      } else {
+        w.position.set(0.0, -0.012, 0.0); w.rotation.set(0, 0, Math.PI / 2);
+        this.handR = HANDS.grenade; this.graspR = new THREE.Vector3(0, -0.04, -0.06);
+      }
+      this.mL = null;
+      return;
+    }
+    if (type === 'bomb') {
+      const b = w;
+      this.mR = marker(b, [0.085, -0.01, 0.02], [0.1, -0.2, -1], [-1, 0, 0]);
+      this.mL = marker(b, [-0.085, -0.01, 0.02], [-0.1, -0.2, -1], [1, 0, 0]);
+      this.handR = HANDS.box; this.handL = HANDS.box;
+      return;
+    }
+    const inner = U.inner;
+    const g = GRIP[id] || [0.25, 0, -0.015];
+    const t = g[0];
+    this.mR = marker(inner, [g[1], g[2], 0.0], [Math.cos(t), -Math.sin(t), 0], [0, -0.12, -1]);
+    const s = a.support;
+    if (a.pistol) {
+      // support hand wraps over the shooting hand's fingers, thumb forward
+      this.mL = marker(inner, [g[1] + 0.022, g[2] - 0.012, -0.03], [Math.cos(t) * 0.9, -Math.sin(t) - 0.25, 0.25], [0.05, 0.25, 1]);
+      this.handL = HANDS.cup;
+    } else {
+      // support hand under the handguard, fingers around its far side
+      this.mL = marker(inner, [s[0], s[1] + 0.002, -0.004], [0.3, -0.05, 0.95], [0.0, 1, 0.12]);
+      this.handL = HANDS.handguard;
+    }
+    if (this.parts.mag) {
+      const bb = new THREE.Box3().setFromBufferAttribute(this.parts.mag.geometry.attributes.position);
+      const c = bb.getCenter(new THREE.Vector3());
+      this.mMag = marker(this.parts.mag, [c.x, Math.max(bb.min.y + 0.03, c.y - 0.02), -0.035], [0.2, -0.3, 0.9], [0, 0.3, 1]);
+    }
+  }
+  legacyArms(w, type, U) {
+    const inner = U.inner, a = U.anchors;
     if (type === 'knife') w.add(makeArm(this.arms, [0, -0.004, 0], [0.13, -0.2, 0.26], { grip: [0, 0, 1] }));
     else if (type === 'grenade') inner.add(makeArm(this.arms, [0, -0.02, 0], [-0.2, -0.22, 0.12], { grip: [0, 1, 0] }));
-    else if (type === 'bomb') { inner.add(makeArm(this.arms, [-0.02, 0.0, 0.08], [-0.25, -0.2, 0.2])); inner.add(makeArm(this.arms, [-0.02, 0.0, -0.08], [-0.25, -0.2, -0.2], { side: 'L' })); }
-    else {
+    else if (type !== 'bomb') {
       inner.add(makeArm(this.arms, [0, 0, 0.004], [-0.26, -0.21, 0.14], { grip: [0.3, 1, 0] }));
       const s = a.support;
-      this.armL = type === 'pistol' ? makeArm(this.arms, [s[0] + 0.01, s[1] + 0.005, -0.025], [s[0] - 0.24, s[1] - 0.2, -0.2], { side: 'L', grip: [0.3, 1, 0] }) : makeArm(this.arms, [s[0], s[1] - 0.005, -0.012], [s[0] - 0.3, s[1] - 0.18, -0.17], { side: 'L', grip: [1, 0, 0] });
-      inner.add(this.armL);
+      inner.add(makeArm(this.arms, [s[0], s[1] - 0.005, -0.012], [s[0] - 0.3, s[1] - 0.18, -0.17], { side: 'L', grip: [1, 0, 0] }));
     }
-    if (a.muzzle && type !== 'knife') { this.flash.position.set(a.muzzle[0] + 0.02, a.muzzle[1], 0); inner.add(this.flash); }
-    w.traverse((o) => { if (o.isMesh) { o.frustumCulled = false; } });
-    this.weapon = w; this.holder.add(w);
-    this.parts = U.parts; this.U = U;
-    this.anim = { draw: this.time, drawDur: W.draw || 0.6 };
-    this.pivotBase = U.inner.quaternion.clone();
-    if (U.parts?.mag) this.magBase = U.parts.mag.position.clone();
-    return true;
   }
   fire() { this.kick = 1; this.flashUntil = this.time + 0.045; this.flash.material.rotation = Math.random() * 6; this.flash.scale.setScalar(0.09 + Math.random() * 0.06); this.anim.inspect = null; }
   reload(dur) { this.anim.reload = { t0: this.time, dur }; this.anim.inspect = null; }
   inspect() {
     if (this.anim.reload || this.time - this.anim.draw < this.anim.drawDur * 0.7) return;
     if (this.anim.inspect && this.time - this.anim.inspect.t0 < 0.4) return;
-    this.anim.inspect = { t0: this.time, dur: this.type === 'knife' ? 3.8 : this.type === 'grenade' || this.type === 'bomb' ? 2.6 : 4.6 };
+    const dur = this.type === 'knife' ? ({ karambit: 4.2, butterfly: 4.6, bayonet: 3.9 }[this.knifeKind] || 3.6) : this.type === 'grenade' || this.type === 'bomb' ? 2.6 : this.type === 'pistol' ? 3.8 : 4.6;
+    this.anim.inspect = { t0: this.time, dur };
   }
   knife(stab) { this.anim.knife = { t0: this.time, stab }; this.anim.inspect = null; }
   throwG() { this.anim.throw = { t0: this.time }; }
+  get inspecting() { return !!this.anim.inspect; }
 
   update(dt, st) {
     this.time += dt;
     const t = this.time, A = this.anim, P = this.pose || POSE.rifle;
     this.root.visible = !st.hidden;
     if (!this.weapon) return;
-    const h = this.holder;
     let px = P.pos[0], py = P.pos[1], pz = P.pos[2], rx = P.rot[0], ry = P.rot[1], rz = P.rot[2];
     // bob + sway
     const speed = st.onGround ? st.speed : 0;
@@ -102,17 +238,20 @@ export class ViewModel {
     // draw
     const dp = (t - A.draw) / A.drawDur;
     if (dp < 1) { const e = 1 - ease(dp); rx -= 1.1 * e; py -= 0.12 * e; rz += 0.3 * e; }
-    // reload
+    let lOn = 1, handR = this.handR, handL = this.handL, magGrab = 0;
+    // reload: support hand pulls the magazine out and slaps a new one in
     if (A.reload) {
       const r = (t - A.reload.t0) / A.reload.dur;
       if (r >= 1) { A.reload = null; if (this.parts?.mag) this.parts.mag.position.copy(this.magBase); }
       else {
         const tilt = bell(r, 0, 1) ** 0.5;
-        rz += 0.45 * tilt; rx += 0.15 * tilt; py -= 0.03 * tilt; px -= 0.02 * tilt;
+        rz += 0.32 * tilt; rx += 0.08 * tilt; py -= 0.035 * tilt; px -= 0.03 * tilt; ry += 0.12 * tilt;
         if (this.parts?.mag) {
           const out = r < 0.15 ? 0 : r < 0.35 ? (r - 0.15) / 0.2 : r < 0.55 ? 1 : r < 0.75 ? 1 - (r - 0.55) / 0.2 : 0;
           this.parts.mag.position.set(this.magBase.x - out * 0.04, this.magBase.y - out * 0.22, this.magBase.z);
           this.parts.mag.visible = !(r > 0.33 && r < 0.42);
+          magGrab = seg(r, 0.06, 0.16) * (1 - seg(r, 0.8, 0.92));
+          if (r > 0.33 && r < 0.42) magGrab *= 0.6;
         }
       }
     }
@@ -125,60 +264,171 @@ export class ViewModel {
     }
     if (A.throw) {
       const r = (t - A.throw.t0) / 0.4;
-      if (r >= 1) A.throw = null; else { pz -= 0.25 * ease(r); py += 0.1 * Math.sin(r * Math.PI); rx += 0.6 * r; }
+      if (r >= 1) A.throw = null; else { pz -= 0.25 * ease(r); py += 0.1 * Math.sin(r * Math.PI); rx += 0.6 * r; handR = mixHands(handR, HANDS.open, seg(r, 0.25, 0.45)); }
     }
-    // inspect (CS2-style keyframed sequences)
-    let knifeQ = null, spin = 0, hA = 0, hB = 0;
+    // inspect
+    const kn = { p: [0, 0, 0], r: [0, 0, 0], blade: 0, hB: 0 };
+    let absQ = null, absP = null;
     if (A.inspect) {
       const r = (t - A.inspect.t0) / A.inspect.dur;
       if (r >= 1) A.inspect = null;
       else if (this.type === 'knife') {
-        const e = ease(r * 5) * (1 - ease((r - 0.82) * 5.5));
-        px -= 0.075 * e; py += 0.07 * e; pz += 0.02 * e; rx -= 0.25 * e; rz += 0.25 * e;
-        const kind = this.U.knifeKind;
-        let roll = 0;
-        if (kind === 'karambit') spin = r > 0.22 && r < 0.7 ? ease((r - 0.22) / 0.48) * Math.PI * 4 : 0;
-        else if (kind === 'butterfly') {
-          const k = (r - 0.18) / 0.62;
-          if (k > 0 && k < 1) { const seg = Math.floor(k * 4), f = (k * 4) % 1; if (seg % 2 === 0) hB = ease(f) * Math.PI * 2; else hA = -ease(f) * Math.PI * 2; }
-        } else roll = r > 0.28 && r < 0.72 ? ease((r - 0.28) / 0.44) * Math.PI * 2 : 0;
-        // turn the blade to face the camera, tip to the right
-        knifeQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.12 * e, -1.45 * e, 0.5 * e + roll, 'XYZ'));
+        const o = this.knifeInspect(r, kn);
+        // absolute hand pose from the key frames (blended with the idle pose at both ends)
+        const keys = KNIFE_KEYS[this.knifeKind] || KNIFE_KEYS.tactical;
+        let i = 0; while (i < keys.length - 2 && r > keys[i + 1].t) i++;
+        const a = keys[i], b = keys[i + 1], f = smooth((r - a.t) / (b.t - a.t));
+        const idleQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(P.rot[0], P.rot[1], P.rot[2]));
+        const idleP = new THREE.Vector3(P.pos[0], P.pos[1], P.pos[2]);
+        const qa = a.f ? handFrame(V(a.f), V(a.n), new THREE.Quaternion()).multiply(SOCKET_QI) : idleQ;
+        const qb = b.f ? handFrame(V(b.f), V(b.n), new THREE.Quaternion()).multiply(SOCKET_QI) : idleQ;
+        absQ = qa.clone().slerp(qb, f);
+        absP = (a.p ? V(a.p) : idleP.clone()).lerp(b.p ? V(b.p) : idleP, f);
+        absQ.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(o[3], o[4], o[5])));
+        absP.add(new THREE.Vector3(o[0], o[1], o[2]));
+        if (o.hand) handR = o.hand;
+      } else if (GUN_KEYS[this.type]) {
+        // the gun turns about its own middle: keys give the centre's position and the gun's facing
+        const keys = GUN_KEYS[this.type];
+        let i = 0; while (i < keys.length - 2 && r > keys[i + 1].t) i++;
+        const a = keys[i], b = keys[i + 1], f = smooth((r - a.t) / (b.t - a.t));
+        const C = new THREE.Vector3(...PIVOT[this.type]).multiplyScalar(P.s || 1);
+        const idleQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(P.rot[0], P.rot[1], P.rot[2]));
+        const idleC = C.clone().applyQuaternion(idleQ).add(new THREE.Vector3(...P.pos));
+        const qa = a.m ? gunQ(a.m, a.u) : idleQ, qb = b.m ? gunQ(b.m, b.u) : idleQ;
+        absQ = qa.clone().slerp(qb, f);
+        const cen = (a.c ? V(a.c) : idleC.clone()).lerp(b.c ? V(b.c) : idleC, f);
+        absP = cen.sub(C.clone().applyQuaternion(absQ));
+        lOn = a.l + (b.l - a.l) * f;
       } else {
-        // keyframes: [t, dx, dy, dz, rx, ry, rz]
-        const K = this.type === 'pistol'
-          ? [[0, 0, 0, 0, 0, 0, 0], [0.16, -0.05, 0.05, 0.0, 0.1, -0.95, 0.3], [0.42, -0.045, 0.055, 0.0, 0.05, -1.05, 0.2], [0.6, -0.04, 0.06, -0.02, -0.1, -0.6, -1.3], [0.82, -0.04, 0.05, -0.02, -0.05, -0.65, -1.4], [1, 0, 0, 0, 0, 0, 0]]
-          : this.type === 'grenade' || this.type === 'bomb'
-            ? [[0, 0, 0, 0, 0, 0, 0], [0.3, -0.05, 0.05, 0.03, 0.3, -0.6, 0.4], [0.7, -0.05, 0.05, 0.03, 0.2, 0.6, -0.4], [1, 0, 0, 0, 0, 0, 0]]
-            : [[0, 0, 0, 0, 0, 0, 0], [0.15, -0.06, 0.05, -0.07, 0.1, -0.85, 0.25], [0.42, -0.055, 0.055, -0.07, 0.05, -0.95, 0.15], [0.6, -0.05, 0.06, -0.05, -0.1, -0.55, -1.25], [0.82, -0.05, 0.055, -0.05, -0.05, -0.6, -1.35], [1, 0, 0, 0, 0, 0, 0]];
-        let i = 0; while (i < K.length - 2 && r > K[i + 1][0]) i++;
-        const a = K[i], b = K[i + 1], f = (r - a[0]) / (b[0] - a[0]);
-        const sm = f * f * (3 - 2 * f);
-        const L = (j) => a[j] + (b[j] - a[j]) * sm;
-        px += L(1); py += L(2); pz += L(3); rx += L(4); ry += L(5); rz += L(6);
-        if (this.armL) this.armL.visible = Math.abs(L(6)) < 0.55; // support hand lets go while the gun rolls
+        const o = this.gunInspect(r);
+        px += o[0]; py += o[1]; pz += o[2]; rx += o[3]; ry += o[4]; rz += o[5];
+        if (o.lOn != null) lOn = o.lOn;
       }
     }
-    // knife pivots: spin in the hand, karambit around its ring, butterfly handles
-    if (this.U?.knifeKind) {
-      const pivot = this.U.inner, inner = pivot.children[0];
-      pivot.quaternion.copy(knifeQ ? knifeQ.multiply(this.pivotBase) : this.pivotBase);
-      const ring = this.U.anchors.ring;
-      if (inner) {
-        if (!inner.userData.base) inner.userData.base = [inner.position.x, inner.position.y];
-        const [bx, by] = inner.userData.base;
-        if (ring) {
-          const c = Math.cos(spin), sn = Math.sin(spin), vx = bx - ring[0], vy = by - ring[1];
-          inner.position.set(ring[0] + vx * c - vy * sn, ring[1] + vx * sn + vy * c, 0);
-          inner.rotation.z = spin;
-        }
+    // knife pieces: offset/rotate the knife in the fist, butterfly blade + handle
+    if (this.knifeKind && this.knifeBase) {
+      const w = this.weapon;
+      w.position.copy(this.knifeBase.p).add(_p.set(kn.p[0], kn.p[1], kn.p[2]));
+      w.quaternion.setFromEuler(new THREE.Euler(kn.r[0], kn.r[1], kn.r[2], 'XYZ')).multiply(this.knifeBase.q);
+      if (this.knifeKind === 'karambit' && this.U.anchors.ring) {
+        // spin around the ring (the index finger), not the handle
+        const ring = this.U.anchors.ring, piv = this.U.inner;
+        const c = Math.cos(kn.spin || 0), s = Math.sin(kn.spin || 0);
+        const inner = piv.children[0];
+        if (!inner.userData.base) inner.userData.base = inner.position.clone();
+        const b = inner.userData.base, vx = b.x - ring[0], vy = b.y - ring[1];
+        inner.position.set(ring[0] + vx * c - vy * s, ring[1] + vx * s + vy * c, b.z);
+        inner.rotation.z = kn.spin || 0;
       }
-      if (this.parts.handleAGroup) { this.parts.handleAGroup.rotation.z = hA; this.parts.handleBGroup.rotation.z = hB; }
+      if (this.parts.bladeGroup) { this.parts.bladeGroup.rotation.z = kn.blade; this.parts.handleBGroup.rotation.z = kn.hB; }
     }
-    if (this.armL && !A.inspect) this.armL.visible = true;
-    h.position.set(px, py, pz);
-    h.rotation.set(rx, ry, rz);
-    h.scale.setScalar(P.s || 1);
+    if (absQ) {
+      // keep bob/sway/kick on top of the inspect pose
+      this.holder.position.copy(absP).add(_p.set(px - P.pos[0], py - P.pos[1], pz - P.pos[2]));
+      this.holder.quaternion.copy(new THREE.Quaternion().setFromEuler(new THREE.Euler(rx - P.rot[0], ry - P.rot[1], rz - P.rot[2]))).multiply(absQ);
+    } else {
+      this.holder.position.set(px, py, pz);
+      this.holder.rotation.set(rx, ry, rz);
+    }
+    this.holder.scale.setScalar(P.s || 1);
     this.flash.visible = t < this.flashUntil;
+    if (this.rigged) this.solveArms(dt, lOn, handR, handL, magGrab);
+  }
+
+  solveArms(dt, lOnTarget, handR, handL, magGrab) {
+    this.root.updateMatrixWorld(true);
+    const sh = (this.pose || POSE.rifle).sh;
+    SHOULDER.R.set(...sh.R); SHOULDER.L.set(...sh.L);
+    const R = this.armR, L = this.armL;
+    // right hand
+    if (this.mR) {
+      R.root.visible = true;
+      this.mR.getWorldPosition(_p); this.mR.getWorldQuaternion(_q);
+      _f.set(0, 0, -1).applyQuaternion(_q); _n.set(0, -1, 0).applyQuaternion(_q);
+      R.solve(_p, _f, _n, SHOULDER.R, POLE.R, this.graspR ? { grasp: this.graspR } : {});
+      R.setFingers(handR);
+    } else R.root.visible = false;
+    // left hand: blend between its grip on the weapon, the magazine and its resting spot
+    const want = this.mL ? lOnTarget : 0;
+    this.lOn += (want - this.lOn) * Math.min(1, dt * 10);
+    if (Math.abs(want - this.lOn) < 0.002 || dt === 0.0001) this.lOn = want;
+    const on = this.lOn;
+    if (on < 0.02 && !magGrab) { L.root.visible = false; return; }
+    L.root.visible = true;
+    _p.copy(L_REST.p); _f.copy(L_REST.f); _n.copy(L_REST.n);
+    if (this.mL && on > 0) {
+      this.mL.getWorldPosition(_p2); this.mL.getWorldQuaternion(_q);
+      _f2.set(0, 0, -1).applyQuaternion(_q); _n2.set(0, -1, 0).applyQuaternion(_q);
+      _p.lerp(_p2, on); _f.lerp(_f2, on).normalize(); _n.lerp(_n2, on).normalize();
+    }
+    let hand = mixHands(HANDS.relaxed, handL, on);
+    if (magGrab && this.mMag) {
+      this.mMag.getWorldPosition(_p2); this.mMag.getWorldQuaternion(_q);
+      _f2.set(0, 0, -1).applyQuaternion(_q); _n2.set(0, -1, 0).applyQuaternion(_q);
+      _p.lerp(_p2, magGrab); _f.lerp(_f2, magGrab).normalize(); _n.lerp(_n2, magGrab).normalize();
+      hand = mixHands(hand, HANDS.mag, magGrab);
+    }
+    L.solve(_p, _f, _n, SHOULDER.L, POLE.L);
+    L.setFingers(hand);
+  }
+
+  // ---------------------------------------------------------------- inspects
+  gunInspect(r) {
+    let K, lt;
+    if (this.type === 'pistol') {
+      // let go with the support hand, turn the pistol to show its right side, then roll it to show the left
+      K = [[0, 0, 0, 0, 0, 0, 0], [0.14, -0.035, 0.045, 0.02, 0.15, -0.95, 0.15], [0.4, -0.03, 0.05, 0.02, 0.1, -1.05, 0.1],
+        [0.55, -0.025, 0.055, 0.0, 0.25, -0.55, -1.45], [0.8, -0.025, 0.05, 0.0, 0.2, -0.6, -1.55], [1, 0, 0, 0, 0, 0, 0]];
+      lt = [[0, 1], [0.1, 0], [0.88, 0], [1, 1]];
+    } else if (this.type === 'grenade' || this.type === 'bomb') {
+      K = [[0, 0, 0, 0, 0, 0, 0], [0.3, -0.05, 0.05, 0.03, 0.3, -0.6, 0.4], [0.7, -0.05, 0.05, 0.03, 0.2, 0.6, -0.4], [1, 0, 0, 0, 0, 0, 0]];
+      lt = [[0, 1], [1, 1]];
+    } else {
+      // rifles: lift and turn to the right side, tilt the top toward you, roll to the left side, settle
+      K = [[0, 0, 0, 0, 0, 0, 0], [0.13, -0.06, 0.045, -0.06, 0.12, -0.8, 0.2], [0.36, -0.055, 0.05, -0.06, 0.06, -0.92, 0.12],
+        [0.47, -0.05, 0.06, -0.05, 0.45, -0.4, -0.25], [0.62, -0.05, 0.06, -0.05, -0.05, -0.5, -1.3], [0.82, -0.05, 0.055, -0.05, -0.02, -0.58, -1.38], [1, 0, 0, 0, 0, 0, 0]];
+      lt = [[0, 1], [0.42, 1], [0.5, 0], [0.86, 0], [0.96, 1], [1, 1]];
+    }
+    const o = track(K, r);
+    o.lOn = track(lt, r)[0];
+    return o;
+  }
+
+  // knife inspects: extra wrist motion (returned) + the knife's motion in the fist (written to kn)
+  knifeInspect(r, kn) {
+    const kind = this.knifeKind;
+    const o = [0, 0, 0, 0, 0, 0];
+    if (kind === 'karambit') {
+      // three spins around the index finger, through the ring
+      kn.spin = seg(r, 0.16, 0.7) * Math.PI * 6;
+      o[1] += 0.012 * bell(r, 0.16, 0.7);
+      o.hand = mixHands(HANDS.ring, { ...HANDS.open, index: HANDS.ring.index, thumb: [0.3, 0.2, 0.1] }, clamp(bell(r, 0.14, 0.72) * 1.5, 0, 1));
+      return o;
+    }
+    if (kind === 'butterfly') {
+      // blade closes, handle swings round, blade opens, handle swings back, then a full fan
+      const flick = (a, b) => (r > a ? ease((r - a) / (b - a)) : 0);
+      kn.blade = Math.PI * (flick(0.12, 0.21) + flick(0.33, 0.42)) + Math.PI * 2 * flick(0.54, 0.65);
+      kn.hB = Math.PI * 2 * flick(0.22, 0.32) - Math.PI * 2 * flick(0.43, 0.53);
+      o[5] += 0.3 * (bell(r, 0.12, 0.21) - bell(r, 0.33, 0.42)) + 0.25 * bell(r, 0.54, 0.65);
+      o[3] += 0.12 * (bell(r, 0.22, 0.32) - bell(r, 0.43, 0.53));
+      o.hand = mixHands(HANDS.knife, HANDS.relaxed, 0.4 * bell(r, 0.1, 0.67));
+      return o;
+    }
+    if (kind === 'bayonet') {
+      // toss it straight up out of the fist, end over end, and catch it
+      const air = clamp((r - 0.36) / 0.22, 0, 1);
+      if (air > 0 && air < 1) {
+        const h = Math.sin(air * Math.PI) * 0.15;
+        kn.p = [0, 0, -h];            // socket -Z = knuckles = up in this pose
+        kn.r = [0, -Math.PI * 2 * ease(air), 0]; // around the back of the hand = the blade's flat
+      }
+      o[1] -= 0.02 * bell(r, 0.3, 0.38) - 0.015 * bell(r, 0.56, 0.64); // dip to throw, give on the catch
+      o.hand = mixHands(HANDS.knife, HANDS.open, clamp(bell(r, 0.33, 0.6) * 1.8, 0, 1));
+      return o;
+    }
+    o[5] += 0.08 * Math.sin(r * Math.PI * 2) * bell(r, 0.15, 0.85);
+    return o;
   }
 }

@@ -54,6 +54,7 @@
       <nav class="nav">
         <button class="nav-btn active" data-tab="play">Play</button>
         <button class="nav-btn" data-tab="inventory">Inventory <b id="nav-inv-badge" class="pill hidden">0</b></button>
+        <button class="nav-btn" data-tab="friends">Friends <b id="nav-fr-badge" class="pill hidden">0</b></button>
         <button class="nav-btn" data-tab="career">Career</button>
         <button class="nav-btn" data-tab="settings">Settings</button>
       </nav>
@@ -118,6 +119,7 @@
             <label class="check"><input type="checkbox" id="opt-fillbots" checked> Fill empty slots with bots after 45 s</label>
             <div class="hint" id="online-hint"></div>
           </div>
+          <div id="lobby-strip" class="lobby-strip hidden"></div>
           <button class="btn btn-go big" id="btn-go">GO</button>
         </div>
         <div class="menu-side">
@@ -132,7 +134,7 @@
               <span><kbd>WASD</kbd> move</span><span><kbd>Shift</kbd> walk</span><span><kbd>Ctrl</kbd> crouch</span>
               <span><kbd>Space</kbd> jump</span><span><kbd>R</kbd> reload</span><span><kbd>F</kbd> inspect</span>
               <span><kbd>B</kbd> buy</span><span><kbd>E</kbd> plant / defuse</span><span><kbd>Tab</kbd> scores</span>
-              <span><kbd>1-5</kbd> weapons</span><span><kbd>Q</kbd> last weapon</span><span><kbd>G</kbd> drop</span>
+              <span><kbd>1-5</kbd> weapons</span><span><kbd>Q</kbd> last weapon</span><span><kbd>G</kbd> drop</span><span><kbd>~</kbd> console</span><span><kbd>Esc</kbd> menu &amp; settings</span>
             </div>
           </div>
         </div>
@@ -150,6 +152,23 @@
           <div class="inv-count" id="inv-count"></div>
         </div>
         <div class="inv-grid" id="inv-grid"></div>
+      </div>
+
+      <!-- FRIENDS -->
+      <div class="tab" id="tab-friends">
+        <div class="friends-wrap">
+          <div class="card">
+            <div class="card-title">Your lobby</div>
+            <div id="fr-lobby"></div>
+            <div class="card-title" style="margin-top:20px">Add a friend</div>
+            <form id="fr-add" class="fr-add"><input id="fr-name" placeholder="Their username" maxlength="16" autocomplete="off"><button class="btn btn-go" type="submit">Send request</button></form>
+            <div id="fr-msg" class="fr-msg"></div>
+          </div>
+          <div class="card fr-list-card">
+            <div class="card-title">Friends <span id="fr-count" class="fr-count"></span></div>
+            <div id="fr-list"></div>
+          </div>
+        </div>
       </div>
 
       <!-- CAREER -->
@@ -217,12 +236,23 @@
         <div class="hint">Click the game to lock the mouse.</div>
       </div>
     </div>
+    <div id="ingame-settings" class="overlay hidden">
+      <div class="ig-box">
+        <div class="ig-head"><span>Settings</span><button class="btn" id="ig-close">Back</button></div>
+        <div id="ig-body" class="settings"></div>
+      </div>
+    </div>
     <div id="click-to-play" class="overlay hidden"><div>Click to play</div></div>
     <div id="match-end" class="overlay hidden"></div>
   </section>
 
+  <div id="dev-console" class="hidden">
+    <div id="con-log"></div>
+    <div class="con-line"><span>]</span><input id="con-input" autocomplete="off" spellcheck="false" placeholder="type a command… (help)"></div>
+  </div>
   <div id="modal-root"></div>
   <div id="toasts"></div>
+  <div id="invites"></div>
 </div>
 
 <script type="module" src="js/main.js"></script>

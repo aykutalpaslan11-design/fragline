@@ -1,6 +1,6 @@
 // Generates supabase/schema.sql from the game's item + progression data.
 // Run: node tools/gen-sql.mjs
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { ITEMS, CASES, DEFAULT_ODDS, RANDOM_CASE_POOL } from '../site/js/data/items.js';
 import { MILESTONES, XP } from '../site/js/data/progression.js';
 
@@ -256,5 +256,7 @@ revoke all on function public.open_case(uuid), public.report_match(int,int,int,b
 grant execute on function public.open_case(uuid), public.report_match(int,int,int,boolean,boolean,text,boolean), public.set_loadout(text,uuid), public.set_cosmetics(text,text), public.mark_seen() to authenticated;
 grant execute on function public.username_taken(text) to anon, authenticated;
 `;
-writeFileSync(new URL('../supabase/schema.sql', import.meta.url), sql);
+// friends (also shipped on its own as supabase/friends.sql for existing projects)
+const friends = readFileSync(new URL('../supabase/friends.sql', import.meta.url), 'utf8');
+writeFileSync(new URL('../supabase/schema.sql', import.meta.url), sql + '\n' + friends);
 console.log(`schema.sql written: ${defs.length} items, ${caseItems.length} case entries, ${miles.length} milestones`);

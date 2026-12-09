@@ -268,7 +268,8 @@ export class World {
     const t = this.time;
     if (this.role !== 'client') this.stepPhase();
     // bots think
-    for (const b of this.bots.values()) b.think(dt);
+    if (!this.botsStopped) for (const b of this.bots.values()) b.think(dt);
+    else for (const b of this.bots.values()) { const c = b.p.cmd; c.fwd = c.side = 0; c.attack = c.attack2 = c.jump = false; }
     for (const p of this.players.values()) {
       if (!p.alive) {
         if (this.cfg.mode === 'dm' && this.role !== 'client' && p.respawnAt && t >= p.respawnAt && this.phase === 'live') { p.respawnAt = 0; this.spawnDM(p); }
@@ -451,6 +452,7 @@ export class World {
   }
   damage(q, att, dmg, info) {
     if (!q.alive || this.phase === 'matchEnd') return;
+    if (q.god && info.weapon !== 'suicide') return;
     if (q.protectUntil > this.time) return;
     const armored = info.part === 'head' ? q.helmet : info.part !== 'legs' && q.armor > 0;
     if (armored && q.armor > 0 && info.pen != null) {

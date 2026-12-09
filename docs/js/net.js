@@ -22,24 +22,41 @@ export class Matchmaker {
     this.ch.onPresence((list) => { this.list = list.filter(Boolean); this.evaluate(); });
     this.ch.on('match', (m) => this.onMatch(m));
     await this.ch.subscribe();
-    await this.ch.track({ peer: this.peerId, name: this.me.username, level: this.me.level, title: this.me.title, badge: this.me.badge, skins: this.me.skins, joined: this.joined, map: this.opts.mapId });
+    // a party (lobby) queues as one entry: the leader carries the other members with it
+    await this.ch.track({ peer: this.peerId, name: this.me.username, level: this.me.level, title: this.me.title, badge: this.me.badge, skins: this.me.skins, joined: this.joined, map: this.opts.mapId, party: this.opts.party || [] });
     this.timer = setInterval(() => this.evaluate(), 1000);
   }
   sorted() { return (this.list || []).slice().sort((a, b) => a.joined - b.joined || (a.peer < b.peer ? -1 : 1)); }
   evaluate() {
     if (this.done) return;
     const L = this.sorted();
-    this.emit('status', { players: L.length, need: this.need });
+    const units = L.map((e) => ({ e, n: 1 + (e.party?.length || 0) }));
+    const total = units.reduce((a, u) => a + u.n, 0);
+    this.emit('status', { players: total, need: this.need });
     const waited = (Date.now() - this.joined) / 1000;
     const iAmFirst = L[0] && L[0].peer === this.peerId;
     if (!iAmFirst) return;
-    let group = null;
-    if (L.length >= this.need) group = L.slice(0, this.need);
-    else if (this.opts.mode === 'dm' && L.length >= this.min && waited > 20) group = L.slice(0, this.need);
-    else if (this.opts.fillBots && waited > 45 && L.length >= 2) group = L.slice(0, this.need);
-    else if (this.opts.fillBots && waited > 45 && L.length === 1) { this.done = true; this.emit('alone'); return; }
-    if (!group) return;
-    const m = { matchId: uid(), host: this.peerId, players: group, mode: this.opts.mode, size: this.opts.size, mapId: this.opts.mapId };
+    const dm = this.opts.mode === 'dm';
+    // take whole parties in queue order while they fit (a party never gets split up)
+    const per = dm ? this.need : this.opts.size;
+    const out = []; let n = 0;
+    for (const u of units) if (u.n <= per && n + u.n <= this.need) { out.push(u); n += u.n; }
+    if (!out.length || out[0].e.peer !== this.peerId) return;
+    let ok = false;
+    if (n >= this.need) ok = true;
+    else if (dm && n >= this.min && waited > 20) ok = true;
+    else if (this.opts.fillBots && waited > 45 && out.length >= 2) ok = true;
+    else if (this.opts.fillBots && waited > 45 && out.length === 1) { this.done = true; clearInterval(this.timer); this.ch.close(); this.emit('alone'); return; }
+    if (!ok) return;
+    // teams: biggest parties first, each into the team with more room
+    const teams = {}, room = { CT: per, T: per };
+    for (const u of out.slice().sort((a, b) => b.n - a.n)) {
+      const t = dm ? 'FFA' : room.CT >= room.T ? 'CT' : 'T';
+      if (!dm) room[t] -= u.n;
+      for (const p of [u.e, ...(u.e.party || [])]) teams[p.peer] = t;
+    }
+    const players = out.flatMap((u) => [u.e, ...(u.e.party || []).map((p) => ({ ...p }))]);
+    const m = { matchId: uid(), host: this.peerId, players, teams, mode: this.opts.mode, size: this.opts.size, mapId: this.opts.mapId };
     this.ch.send('match', m);
     this.onMatch(m);
   }

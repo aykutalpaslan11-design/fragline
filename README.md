@@ -2,7 +2,7 @@
 
 **Play it:** https://aykutalpaslan11-design.github.io/fragline/
 
-> In this repository the website folder is `docs/` (GitHub Pages serves it). Wherever this README says `site/`, use `docs/`.
+> In this repository the website folder is `docs/`. Wherever this README says `site/`, use `docs/`.
 
 
 A free, browser-based tactical shooter with CS-style core mechanics, accounts, XP, cases, skins and knives.
@@ -18,7 +18,12 @@ Everything runs on free services: static hosting + the Supabase free tier + peer
 - **Progression:** 20 XP per kill (+5 headshot, +40 win; bot matches 50–120% by difficulty). Every level needs more XP than the last. **Every level-up drops a random case**; milestone levels (5, 10, 15, 20, 25, 30, 40, 50, 75, 100) also give titles, badges, an Elite Case (10% knife) or a Legend Knife Box (guaranteed knife).
 - **Cases & skins:** 5 cases, 31 weapon skins across 5 rarities, wear values (float) and pattern seeds, CS-style spinning reel.
 - **Knives:** Karambit, Butterfly Knife, Bayonet in Vanilla, Night Ops, Damascus Steel, Case Hardened, Tiger Claw, Dusk Fade, Sapphire, Ruby, Black Pearl and **Emerald** — all obtainable from cases.
-- **Inspect:** press **F** in game (karambit spins, butterfly flips, guns turn), and a 3D inspect view in the inventory (drag to rotate, scroll to zoom).
+- **Inspect:** press **F** in game. Every knife has its own inspect (karambit spins round your finger, butterfly flips open and shut, bayonet is tossed and caught, default knife turns in the hand); guns turn to show both sides. Works while walking. There is also a 3D inspect view in the inventory (drag to rotate, scroll to zoom).
+- **First-person arms:** rigged arms with jointed fingers (made in Blender). Fingers wrap each grip, the support hand grabs the magazine when reloading, and lets go when a gun is inspected.
+- **Friends & lobbies:** add friends by username, see who is online, invite them to your lobby (up to 5) and play together — versus bots on one team, split teams, or queue for online matches as a group.
+- **Settings in game:** press Esc → Settings to change sensitivity, crosshair, keybinds and more without leaving the match.
+- **Keybinds:** two keys per action, including mouse buttons and the scroll wheel (Jump is on Space **and** Wheel down by default, for bunny hopping).
+- **Developer console:** press **~** (or F2). Type `help` for the list.
 - **Runs on school PCs:** models and textures are generated in code (tiny download, ~1 MB total), static geometry is merged into a few draw calls, and a "low" preset is picked automatically on weak machines (no shadows, lower render scale). You can also lower *Render scale* in Settings.
 - **Sound:** all sounds are synthesized (no audio files), with positional footsteps and gunshots.
 
@@ -40,15 +45,17 @@ Without Supabase keys the game runs in **offline mode**: accounts and items are 
 ## 2. Put it online for free
 
 ### a) Host the website — Cloudflare Pages (free)
-1. Go to <https://dash.cloudflare.com> → **Workers & Pages** → **Create** → **Pages** → **Upload assets**.
-2. Name the project (this becomes `your-name.pages.dev`) and drag in the **`site`** folder.
-3. Deploy. That's your game URL. Re-upload the folder whenever you change something.
+Easiest with GitHub (every push updates the site by itself):
+1. Put the project in a GitHub repository.
+2. <https://dash.cloudflare.com> → **Workers & Pages** → **Create** → **Pages** → **Connect to Git** → pick the repository.
+3. Build command: *(none)*. Build output directory: the folder that holds `index.html` (`site`, or `docs` in the GitHub copy of this project). Deploy.
 
-GitHub Pages works too: push the contents of `site/` to a repo and enable Pages.
+Without GitHub: **Pages → Upload assets**, name the project (this becomes `your-name.pages.dev`) and drag in the **`site`** folder. Re-upload it whenever you change something.
 
 ### b) Real accounts, inventory and matchmaking — Supabase (free)
 1. Create a free project at <https://supabase.com>.
 2. Open **SQL Editor → New query**, paste all of `supabase/schema.sql`, click **Run**. (Safe to run again later.)
+   If your database was set up before friends were added, also run `supabase/friends.sql` once.
 3. **Authentication → Sign In / Providers → Email:** turn **Confirm email** off if you want players to log in straight away (otherwise they must click the email link first).
 4. **Authentication → URL Configuration:** set *Site URL* to your Pages URL.
 5. **Project Settings → API:** copy the **Project URL** and the **anon public** key into `site/js/config.js`:
@@ -74,7 +81,16 @@ GitHub Pages works too: push the contents of `site/` to a repo and enable Pages.
 | 1 / 2 / 3 / 4 / 5 | primary / pistol / knife / grenades / bomb | Q | last weapon |
 | B | buy menu | E | plant / defuse |
 | F | inspect | G | drop bomb |
-| Tab | scoreboard | Esc | pause |
+| Tab | scoreboard | Esc | menu & settings |
+| ~ or F2 | developer console | Wheel down | jump (bunny hop) |
+
+Every key can be changed in **Settings → Keybinds** (two keys per action).
+
+While you play, the game goes fullscreen and locks the keyboard, so crouch + W (Ctrl+W) or crouch + R (Ctrl+R) can't close or reload the tab. Hold **Esc** to leave fullscreen. You can switch this off in Settings.
+
+### Console commands
+`help`, `sensitivity`, `fov_desired`, `viewmodel_fov`, `volume`, `r_renderscale`, `cl_showfps`, `cl_showpos`, `cl_bob`, `cl_crosshairsize/gap/thickness/dot/color`, `bind <key> <action>` (e.g. `bind mwheeldown +jump`), `unbind`, `unbindall`, `binds`, `status`, `kill`, `disconnect`.
+In your own bot matches, after `sv_cheats 1`: `god`, `give <weapon>`, `impulse 101`, `sv_infinite_ammo 1`, `bot_add`, `bot_add_t`, `bot_add_ct`, `bot_kick`, `bot_stop 1`, `mp_restartgame`.
 
 ## Customising
 
@@ -86,7 +102,7 @@ GitHub Pages works too: push the contents of `site/` to a repo and enable Pages.
   ```bash
   node tools/gen-sql.mjs     # rewrites supabase/schema.sql (needs Node.js 18+)
   ```
-- **Player models:** made in Blender by `tools/blender_agents.py` (soldiers, rigged) and `tools/blender_glove.py` (first-person glove). Edit and re-run with Blender 4.2+: `blender -b -P tools/blender_agents.py -- site/assets`. The game animates the bones itself (walk cycle, crouch, aim, hands locked to the weapon with IK).
+- **Player models:** made in Blender by `tools/blender_agents.py` (soldiers, rigged), `tools/blender_fp_arms.py` (first-person arms with finger bones) and `tools/blender_glove.py` (fallback glove). Edit and re-run with Blender 4.2+: `blender -b -P tools/blender_agents.py -- site/assets`. The game animates the bones itself (walk cycle, crouch, aim, hands locked to the weapon with IK).
 - **Play offline without Supabase:** add `?offline` to the address (e.g. `http://localhost:8080/?offline`).
 - **Maps:** `site/js/render/maps.js`. Maps are built on a grid with `carve()` (open space), `level()` (raised floor), `put()` (crates, half walls, barrels), `roof()`, `arch()`, `palm()`. Bots path-find on the same grid automatically.
 
@@ -101,15 +117,18 @@ site/                 ← upload this folder
   js/sim/             world rules, movement physics, bots
   js/game/            first-person client, HUD, viewmodel, effects
   js/render/          procedural models, skin textures, maps, menu/inspect viewers
-  js/ui/menu.js       menus, inventory, case opening, career, settings
+  js/ui/menu.js       menus, inventory, case opening, career, friends
+  js/ui/settingsui.js settings panel (main menu + in game), keybinds
+  js/social.js        friends, online status, lobbies, invites
+  js/game/console.js  developer console
   js/data/            weapons, items, progression
   vendor/             three.js + supabase-js (bundled, no CDN needed)
-supabase/schema.sql   database: tables, security, case/XP functions
+supabase/schema.sql   database: tables, security, case/XP/friends functions
+supabase/friends.sql  friends only (for databases made before friends existed)
 tools/gen-sql.mjs     regenerates schema.sql from the item data
 ```
 
 ## Known limits / ideas for next steps
 - The match host is trusted (as in any peer-to-peer game), and XP reports are rate-limited and capped rather than fully verified.
 - No bullet penetration through walls, no weapon drops on the ground, bots don't throw grenades yet.
-- Models are generated in code for speed; a Blender pass (exported as `.glb`) could add more detail to characters later.
 - All names, maps and skins are original. If you publish the game, don't add real CS2 names, logos, maps or skin artwork.

@@ -7,7 +7,9 @@ import { ViewModel } from './viewmodel.js';
 import { Effects } from './effects.js';
 import { Hud } from './hud.js';
 import { WEAPONS, MOVE, TEAM_NAMES, recoilAt } from '../data/weapons.js';
-import { settings } from '../settings.js';
+import { settings, actionsFor, ACTION_KIND } from '../settings.js';
+import { DevConsole } from './console.js';
+import { renderSettingsPanel, isCapturingBind } from '../ui/settingsui.js';
 import * as audio from '../audio.js';
 import { DEG, clamp, escapeHtml } from '../util.js';
 import { forwardVec, raycastMap } from '../sim/physics.js';
@@ -19,7 +21,7 @@ export class Game {
   constructor(o) {
     Object.assign(this, { renderer: o.renderer, world: o.world, role: o.role, localId: o.localId, net: o.net || null, quality: o.quality, onEnd: o.onEnd, onLeave: o.onLeave, ctx: o.ctx || {} });
     this.world.localId = this.localId;
-    this.keys = {}; this.mouse = [false, false, false]; this.yaw = 0; this.pitch = 0; this.mdx = 0; this.mdy = 0;
+    this.held = {}; this.codes = new Set(); this.pulses = {}; this.yaw = 0; this.pitch = 0; this.mdx = 0; this.mdy = 0;
     this.acc = 0; this.running = false; this.chars = new Map(); this.spotted = new Set(); this.spotT = 0;
     this.flash = 0; this.flashStrength = 0; this.hurt = 0; this.flinch = 0; this.specIdx = 0; this.viewTarget = null;
     this.stats = { kills: 0, hs: 0, deaths: 0 }; this.fpsT = 0; this.frames = 0; this.fps = 0; this.ended = false;
@@ -73,6 +75,7 @@ export class Game {
   }
 
   // ------------------------------------------------------------ input
+  // Keys go through the keybinds (settings.binds): two keys per action, mouse buttons and the wheel too.
   bindInput() {
     const canvas = this.renderer.domElement;
     this.h = {
@@ -94,62 +97,163 @@ export class Game {
       },
       md: (e) => {
         if (document.pointerLockElement !== canvas) return;
-        this.mouse[e.button] = true;
+        e.preventDefault();
         if (this.me && !this.me.alive && e.button === 0) this.cycleSpectate();
+        this.onCode('Mouse' + e.button, true);
       },
-      mu: (e) => { this.mouse[e.button] = false; },
+      mu: (e) => this.onCode('Mouse' + e.button, false),
+      wh: (e) => {
+        if (document.pointerLockElement !== canvas || !this.running || this.ended) return;
+        e.preventDefault();
+        if (e.deltaY) this.onWheel(e.deltaY > 0 ? 'WheelDown' : 'WheelUp');
+      },
       pl: () => this.onLockChange(),
       rs: () => this.resize(),
       cm: (e) => e.preventDefault(),
-      blur: () => { this.keys = {}; this.mouse = [false, false, false]; },
+      blur: () => this.releaseAll(),
       ctp: () => this.lock(),
+      // Ctrl+W can't be blocked in a normal window: ask before the tab closes mid-match
+      bu: (e) => { if (this.running && !this.ended) { e.preventDefault(); e.returnValue = ''; return ''; } },
+      fs: () => {
+        if (document.fullscreenElement) { try { navigator.keyboard?.lock?.().catch(() => { }); } catch { } }
+        else { try { navigator.keyboard?.unlock?.(); } catch { } }
+      },
     };
     addEventListener('keydown', this.h.kd); addEventListener('keyup', this.h.ku);
     addEventListener('mousemove', this.h.mm); addEventListener('mousedown', this.h.md); addEventListener('mouseup', this.h.mu);
+    addEventListener('wheel', this.h.wh, { passive: false });
     document.addEventListener('pointerlockchange', this.h.pl); addEventListener('resize', this.h.rs); addEventListener('contextmenu', this.h.cm); addEventListener('blur', this.h.blur);
+    addEventListener('beforeunload', this.h.bu); document.addEventListener('fullscreenchange', this.h.fs);
     $('click-to-play').addEventListener('click', this.h.ctp);
     $('btn-resume').onclick = () => { $('pause-menu').classList.add('hidden'); this.lock(); };
     $('btn-leave').onclick = () => this.leave();
-    $('btn-pause-settings').onclick = () => { this.ctx.openSettings?.(); };
+    $('btn-pause-settings').onclick = () => this.openSettings();
+    $('ig-close').onclick = () => this.closeSettings();
+    this.console = new DevConsole(this);
   }
   unbindInput() {
     removeEventListener('keydown', this.h.kd); removeEventListener('keyup', this.h.ku);
     removeEventListener('mousemove', this.h.mm); removeEventListener('mousedown', this.h.md); removeEventListener('mouseup', this.h.mu);
+    removeEventListener('wheel', this.h.wh);
     document.removeEventListener('pointerlockchange', this.h.pl); removeEventListener('resize', this.h.rs); removeEventListener('contextmenu', this.h.cm); removeEventListener('blur', this.h.blur);
+    removeEventListener('beforeunload', this.h.bu); document.removeEventListener('fullscreenchange', this.h.fs);
     $('click-to-play').removeEventListener('click', this.h.ctp);
+    this.console?.detach();
   }
   lock() {
-    // Raw mouse input (no Windows acceleration, avoids Chrome's jump bug); falls back to normal lock.
     const c = this.renderer.domElement;
-    try {
-      const r = c.requestPointerLock({ unadjustedMovement: true });
-      if (r && r.catch) r.catch(() => { try { const r2 = c.requestPointerLock(); if (r2 && r2.catch) r2.catch(() => { }); } catch { } });
-    } catch { try { c.requestPointerLock(); } catch { } }
+    const req = (raw) => { try { const r = raw ? c.requestPointerLock({ unadjustedMovement: true }) : c.requestPointerLock(); if (r && r.catch) r.catch(() => { if (raw) req(false); }); } catch { if (raw) req(false); } };
+    // raw mouse input (no Windows acceleration, avoids Chrome's jump bug); falls back to normal lock
+    req(settings.rawInput !== false);
+    // fullscreen + keyboard lock: Ctrl+W / Ctrl+T / Ctrl+N then reach the game instead of closing the tab
+    if (settings.fullscreen && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+        try { navigator.keyboard?.lock?.().catch(() => { }); } catch { }
+        if (!document.pointerLockElement && this.running && !this.ended) req(settings.rawInput !== false);
+      }).catch(() => { });
+    }
   }
   onLockChange() {
     const locked = document.pointerLockElement === this.renderer.domElement;
     if (locked) { $('click-to-play').classList.add('hidden'); $('pause-menu').classList.add('hidden'); }
-    else if (!this.ended && !this.buyOpen) { $('pause-menu').classList.remove('hidden'); this.keys = {}; this.mouse = [false, false, false]; }
+    else {
+      this.releaseAll();
+      if (!this.ended && !this.buyOpen && !this.console?.open && $('ingame-settings').classList.contains('hidden')) $('pause-menu').classList.remove('hidden');
+    }
+  }
+  releaseAll() {
+    if (this.held.scores) this.hud.showScoreboard(false);
+    this.held = {}; this.codes.clear(); this.pulses = {};
   }
   onKey(e, down) {
-    if (!this.running || this.ended) return;
+    if (!this.running || isCapturingBind()) return;
     const c = e.code;
-    if (c === 'Tab') { e.preventDefault(); this.hud.showScoreboard(down); return; }
-    if (['Space', 'ControlLeft', 'KeyW', 'KeyA', 'KeyS', 'KeyD'].includes(c) && document.pointerLockElement) e.preventDefault();
-    if (down && c === 'KeyB') { this.toggleBuy(); return; }
-    if (down && c === 'Escape' && this.buyOpen) { this.toggleBuy(false); return; }
-    this.keys[c] = down;
-    if (!down || e.repeat) return;
+    const canvas = this.renderer.domElement, locked = document.pointerLockElement === canvas;
+    const isConsoleKey = actionsFor(c).includes('console');
+    if (this.console.open) {
+      if (down && (isConsoleKey || c === 'Escape')) { e.preventDefault(); this.console.toggle(false); }
+      return;
+    }
+    if (this.ended) return;
+    if (down && isConsoleKey && settings.console && !e.repeat) { e.preventDefault(); this.console.toggle(true); return; }
+    if (!$('ingame-settings').classList.contains('hidden')) { if (down && c === 'Escape') { e.preventDefault(); this.closeSettings(); } return; }
+    // while playing, eat browser shortcuts (Ctrl+R reload, Ctrl+D bookmark, Ctrl+F find, Ctrl+1-9 tab switch…)
+    if ((locked || this.buyOpen) && !['F5', 'F11', 'F12'].includes(c)) e.preventDefault();
+    if (down && c === 'Escape') {
+      if (this.buyOpen) this.toggleBuy(false);
+      else if (locked) document.exitPointerLock();
+      return;
+    }
+    if (!locked && !this.buyOpen) return;
+    if (this.buyOpen && down && !actionsFor(c).includes('buy')) return;
+    this.onCode(c, down);
+  }
+  onCode(code, down) {
+    if (down) { if (this.codes.has(code)) return; this.codes.add(code); }
+    else { if (!this.codes.has(code)) return; this.codes.delete(code); }
+    for (const a of actionsFor(code)) {
+      if (ACTION_KIND[a] === 'held') {
+        if (down) { this.held[a] = true; if (a === 'scores') this.hud.showScoreboard(true); }
+        else if (!settings.binds[a].some((k) => k && this.codes.has(k))) { this.held[a] = false; if (a === 'scores') this.hud.showScoreboard(false); }
+      } else if (down) this.press(a);
+    }
+  }
+  // a wheel tick is a quick tap: held actions get a one-tick press (then one tick released, so
+  // scrolling jump re-jumps the moment you land = bunny hop); others fire once
+  onWheel(code) {
+    const now = performance.now();
+    for (const a of actionsFor(code)) {
+      if (ACTION_KIND[a] === 'held') { const p = this.pulses[a] ||= { state: 0, queued: 0 }; p.queued = Math.min(3, p.queued + 1); }
+      else { this._wheelT ||= {}; if (now - (this._wheelT[a] || 0) < 70) continue; this._wheelT[a] = now; this.press(a); }
+    }
+  }
+  tickPulses(cmd) {
+    const FIELD = { jump: 'jump', crouch: 'duck', attack: 'attack', attack2: 'attack2', reload: 'reload', use: 'use', walk: 'walk' };
+    for (const [a, p] of Object.entries(this.pulses)) {
+      if (p.state === 0) { if (p.queued > 0) { p.queued--; p.state = 1; } }
+      else if (p.state === 1) p.state = 2;
+      else p.state = p.queued > 0 ? (p.queued--, 1) : 0;
+      const f = FIELD[a];
+      if (f && cmd && document.pointerLockElement) {
+        if (p.state === 1) cmd[f] = true;
+        else if (p.state === 2 && !this.held[a]) cmd[f] = false;
+      }
+    }
+  }
+  press(a) {
+    if (a === 'buy') { this.toggleBuy(); return; }
+    if (this.buyOpen || a === 'console') return;
     const me = this.me; if (!me || !me.alive) return;
-    const slot = { Digit1: 'primary', Digit2: 'secondary', Digit3: 'melee', Digit4: 'grenade', Digit5: 'bomb' }[c];
+    const slot = { slot1: 'primary', slot2: 'secondary', slot3: 'melee', slot4: 'grenade', slot5: 'bomb' }[a];
     if (slot) this.world.action(this.localId, { type: 'slot', slot });
-    if (c === 'KeyQ') this.world.action(this.localId, { type: 'last' });
-    if (c === 'KeyG') { if (this.role === 'client') this.net.sendAction({ type: 'drop' }); else this.world.action(this.localId, { type: 'drop' }); }
-    if (c === 'KeyF') this.vm.inspect();
+    else if (a === 'last') this.world.action(this.localId, { type: 'last' });
+    else if (a === 'drop') { if (this.role === 'client') this.net.sendAction({ type: 'drop' }); else this.world.action(this.localId, { type: 'drop' }); }
+    else if (a === 'inspect') this.vm.inspect();
+    else if (a === 'nextweapon' || a === 'prevweapon') this.cycleWeapon(a === 'nextweapon' ? -1 : 1);
+  }
+  cycleWeapon(dir) {
+    const me = this.me, inv = me.inv;
+    const order = ['primary', 'secondary', 'melee', 'grenade', 'bomb'].filter((s) => s === 'melee' || (s === 'primary' && inv.primary) || (s === 'secondary' && inv.secondary) || (s === 'grenade' && inv.grenades.length) || (s === 'bomb' && inv.bomb));
+    const i = order.indexOf(me.active);
+    const next = order[(i + dir + order.length) % order.length];
+    if (next && next !== me.active) this.world.action(this.localId, { type: 'slot', slot: next });
   }
   toggleBuy(force) {
     this.buyOpen = this.hud.toggleBuy(force);
-    if (this.buyOpen) document.exitPointerLock(); else this.lock();
+    if (this.buyOpen) { this.releaseAll(); document.exitPointerLock(); } else this.lock();
+  }
+  openSettings() {
+    $('pause-menu').classList.add('hidden');
+    $('ingame-settings').classList.remove('hidden');
+    renderSettingsPanel($('ig-body'), { inGame: true, onChange: (k) => this.settingsChanged(k) });
+  }
+  closeSettings() {
+    $('ingame-settings').classList.add('hidden');
+    if (!this.ended) $('pause-menu').classList.remove('hidden');
+  }
+  settingsChanged(k) {
+    if (k === 'renderScale' || k === '*') this.resize();
+    this.hud.settingsChanged?.();
   }
   buy(item) {
     const me = this.me; if (!me) return;
@@ -157,14 +261,14 @@ export class Game {
     else this.world.buy(me, item);
   }
   buildCmd() {
-    const k = this.keys, me = this.me;
+    const h = this.held, me = this.me;
     const blocked = this.buyOpen || !document.pointerLockElement;
     const cmd = me.cmd;
-    cmd.fwd = blocked ? 0 : (k.KeyW ? 1 : 0) - (k.KeyS ? 1 : 0);
-    cmd.side = blocked ? 0 : (k.KeyD ? 1 : 0) - (k.KeyA ? 1 : 0);
-    cmd.jump = !blocked && !!k.Space; cmd.duck = !blocked && !!(k.ControlLeft || k.KeyC); cmd.walk = !!k.ShiftLeft;
-    cmd.attack = !blocked && this.mouse[0]; cmd.attack2 = !blocked && this.mouse[2];
-    cmd.reload = !!k.KeyR; cmd.use = !blocked && !!k.KeyE;
+    cmd.fwd = blocked ? 0 : (h.forward ? 1 : 0) - (h.back ? 1 : 0);
+    cmd.side = blocked ? 0 : (h.right ? 1 : 0) - (h.left ? 1 : 0);
+    cmd.jump = !blocked && !!h.jump; cmd.duck = !blocked && !!h.crouch; cmd.walk = !!h.walk;
+    cmd.attack = !blocked && !!h.attack; cmd.attack2 = !blocked && !!h.attack2;
+    cmd.reload = !!h.reload; cmd.use = !blocked && !!h.use;
     cmd.yaw = this.yaw; cmd.pitch = this.pitch;
   }
 
@@ -201,7 +305,9 @@ export class Game {
     this.effects.dispose();
     this.scene.traverse((o) => { if (o.geometry && o.geometry.dispose) o.geometry.dispose(); });
     this.renderer.shadowMap.autoUpdate = true;
-    ['pause-menu', 'click-to-play', 'buy-menu', 'scoreboard', 'match-end'].forEach((id) => $(id).classList.add('hidden'));
+    ['pause-menu', 'click-to-play', 'buy-menu', 'scoreboard', 'match-end', 'ingame-settings'].forEach((id) => $(id).classList.add('hidden'));
+    this.console?.toggle(false, true);
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => { });
   }
   leave() {
     if (this.ended) return;
@@ -225,6 +331,8 @@ export class Game {
     this.acc += dt;
     let steps = 0;
     while (this.acc >= STEP && steps < 8) {
+      if (me && me.alive) this.tickPulses(me.cmd);
+      if (this.infiniteAmmo && me) for (const it of [me.inv.primary, me.inv.secondary]) if (it) it.mag = WEAPONS[it.id].mag;
       for (const p of w.players.values()) p._prev = { x: p.pos.x, y: p.pos.y, z: p.pos.z };
       w.step(STEP);
       this.acc -= STEP; steps++;
@@ -488,7 +596,7 @@ export class Game {
     let spread = 0;
     if (me && me.alive) { const W = WEAPONS[w.weaponId(me)]; if (W.spread) spread = Math.min(30, w.inaccuracy(me, W) * 4.5); }
     this.hud.update(dt, { scoped: scoped && me?.alive, flash: flashA, hurt: this.hurt, spread, hidden, fps: this.fps });
-    if (!document.pointerLockElement && !this.buyOpen && !this.ended && $('pause-menu').classList.contains('hidden')) $('click-to-play').classList.remove('hidden');
+    if (!document.pointerLockElement && !this.buyOpen && !this.ended && !this.console.open && $('pause-menu').classList.contains('hidden') && $('ingame-settings').classList.contains('hidden')) $('click-to-play').classList.remove('hidden');
     // draw
     R.autoClear = false;
     R.clear();

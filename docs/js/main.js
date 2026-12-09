@@ -12,6 +12,7 @@ import { ITEMS } from './data/items.js';
 import { WEAPONS } from './data/weapons.js';
 import * as audio from './audio.js';
 import { Menu } from './ui/menu.js';
+import { Social } from './social.js';
 import { loadAgents } from './render/agents.js';
 import { CONFIG } from './config.js';
 import { pick, uid } from './util.js';
@@ -70,6 +71,19 @@ class App {
     await this.refresh();
     showScreen('menu');
     this.menu.renderAll();
+    if (!this.social) {
+      const so = this.social = new Social(this);
+      so.on('change', () => this.menu.renderSocial());
+      so.on('invite', (m) => this.menu.showInvite(m));
+      so.on('notice', (t) => toast(t));
+      so.start().then(() => this.menu.renderSocial());
+    } else this.social.setStatus(this.social.lobby ? 'lobby' : 'menu');
+  }
+  async signOut() {
+    this.cancelQueue();
+    this.social?.stop(); this.social = null;
+    await this.backend.signOut();
+    this.showAuth();
   }
   async refresh() {
     this.profile = await this.backend.getProfile();
@@ -106,6 +120,7 @@ class App {
     return { id, name: p.username, level: p.level, title: p.title, badge: p.badge, skins: this.loadoutSkins() };
   }
   startBots(o) {
+    if (this.social?.inParty && this.social.isLeader) return this.startParty(o);
     const cfg = matchConfig({ mode: o.mode, teamSize: o.size, mapId: o.mapId, difficulty: o.difficulty });
     const world = new World(cfg, 'local');
     const myTeam = o.mode === 'dm' ? 'FFA' : o.team === 'auto' ? (Math.random() < 0.5 ? 'T' : 'CT') : o.team;
@@ -117,7 +132,23 @@ class App {
     world.start();
     this.launch(world, 'local', myId, null, { vsBots: true, difficulty: o.difficulty });
   }
+  // lobby leader: everyone in the lobby joins one match the leader hosts; bots fill the rest
+  startParty(o) {
+    const so = this.social, myPeer = uid();
+    const p = this.profile;
+    const players = [{ peer: myPeer, name: p.username, level: p.level, title: p.title, badge: p.badge, skins: this.loadoutSkins() }, ...so.partyPlayers()];
+    const split = !!so.lobby.opts?.split && o.mode !== 'dm';
+    const team = o.team === 'auto' ? (Math.random() < 0.5 ? 'T' : 'CT') : o.team;
+    const teams = {};
+    players.forEach((pl, i) => { teams[pl.peer] = o.mode === 'dm' ? 'FFA' : split ? (i % 2 === 0 ? team : team === 'T' ? 'CT' : 'T') : team; });
+    const per = { CT: 0, T: 0 }; Object.values(teams).forEach((t) => per[t] = (per[t] || 0) + 1);
+    const size = Math.max(o.size, per.CT || 0, per.T || 0);
+    const m = { matchId: uid(), host: myPeer, players, teams, mode: o.mode, size, mapId: o.mapId, difficulty: o.difficulty, party: true, split };
+    so.startTogether(m);
+    this.joinMatch({ ...m, isHost: true, peerId: myPeer }, o);
+  }
   launch(world, role, localId, net, xpCtx) {
+    this.social?.setStatus('game');
     audio.initAudio();
     this.inspecting = false;
     showScreen('game');
@@ -149,33 +180,51 @@ class App {
 
   // ------------------------------------------------------------ online
   async queue(o) {
+    const so = this.social;
+    if (so?.lobby && !so.isLeader && so.inParty) { toast('Only the lobby leader can start the queue.'); this.menu.queueStop(); return; }
+    if (so?.inParty) {
+      o = { ...o, party: so.partyPlayers() };
+      const n = o.party.length + 1;
+      if (o.mode !== 'dm' && n > o.size) { toast(`Your lobby has ${n} players — pick ${n}v${n} or bigger.`); this.menu.queueStop(); return; }
+      so.shareQueue({ searching: true, mode: o.mode, size: o.size });
+    }
     const me = { username: this.profile.username, level: this.profile.level, title: this.profile.title, badge: this.profile.badge, skins: this.loadoutSkins() };
     const mm = new Matchmaker(this.backend, me, o);
     this.mm = mm;
+    so?.setStatus('queue');
     mm.on('status', (s) => this.menu.queueStatus(s));
     mm.on('alone', () => { this.menu.queueStop(); toast('Nobody else is queuing right now — starting a match with bots.'); this.startBots({ ...o, difficulty: 'normal', team: 'auto' }); });
-    mm.on('found', (m) => { this.menu.queueStop(); this.joinMatch(m, o); });
+    mm.on('found', (m) => {
+      this.menu.queueStop();
+      // bring the lobby along: members connect to the same match with their own ids
+      if (so?.inParty && so.isLeader) so.startTogether({ ...m, isHost: undefined, peerId: undefined });
+      this.joinMatch(m, o);
+    });
     try { await mm.start(); } catch (e) { this.menu.queueStop(); toast('Matchmaking failed: ' + e.message); }
   }
-  cancelQueue() { this.mm?.cancel(); this.mm = null; }
+  cancelQueue() {
+    if (this.mm && this.social?.isLeader) this.social.shareQueue({ searching: false });
+    if (this.mm && this.social?.status === 'queue') this.social.setStatus(this.social.lobby ? 'lobby' : 'menu');
+    this.mm?.cancel(); this.mm = null;
+  }
   joinMatch(m, o) {
     toast(m.isHost ? 'Match found! You are hosting — connecting players…' : 'Match found! Connecting to host…');
     if (m.isHost) {
       const net = new HostNet(this.backend, m, (missing) => {
-        const cfg = matchConfig({ mode: m.mode, teamSize: m.size, mapId: m.mapId, difficulty: 'normal', online: true });
+        const cfg = matchConfig({ mode: m.mode, teamSize: m.size, mapId: m.mapId, difficulty: m.difficulty || 'normal', online: true });
         const world = new World(cfg, 'host');
         const humans = m.players.filter((p) => !missing.includes(p.peer));
         // assign teams alternately in queue order
         let n = 0; const teams = { T: 0, CT: 0 };
         humans.forEach((p, i) => {
-          const team = m.mode === 'dm' ? 'FFA' : i % 2 === 0 ? 'CT' : 'T';
+          const team = m.mode === 'dm' ? 'FFA' : m.teams?.[p.peer] || (i % 2 === 0 ? 'CT' : 'T');
           teams[team] = (teams[team] || 0) + 1;
           world.addPlayer({ id: p.peer, name: p.name, team, level: p.level, title: p.title, badge: p.badge, skins: p.skins, remote: p.peer !== m.peerId });
         });
         if (m.mode === 'dm') { for (let i = humans.length; i < Math.max(4, humans.length); i++) world.addPlayer({ id: 'bot' + i, name: botName(n++), team: 'FFA', isBot: true, skins: this.botSkins() }); }
         else for (const t of ['T', 'CT']) for (let i = teams[t] || 0; i < m.size; i++) world.addPlayer({ id: 'bot' + t + i, name: botName(n++), team: t, isBot: true, skins: this.botSkins() });
         world.start();
-        this.launch(world, 'host', m.peerId, net, { vsBots: false });
+        this.launch(world, 'host', m.peerId, net, m.party && !m.split ? { vsBots: true, difficulty: m.difficulty || 'normal' } : { vsBots: false });
         if (missing.length) toast(`${missing.length} player(s) could not connect — bots filled in.`);
       });
       net.start().catch((e) => toast('Could not host: ' + e.message));
@@ -184,7 +233,7 @@ class App {
         const world = new World(init.cfg, 'client');
         for (const p of init.players) world.addPlayer({ ...p, remote: true, isBot: p.isBot });
         world.phase = 'waiting';
-        this.launch(world, 'client', init.you, net, { vsBots: false });
+        this.launch(world, 'client', init.you, net, m.party && !m.split ? { vsBots: true, difficulty: m.difficulty || 'normal' } : { vsBots: false });
       }, (err) => { toast(err); net.close(); });
       net.start().catch((e) => toast('Could not join: ' + e.message));
     }

@@ -127,6 +127,38 @@ class LocalBackend {
     return structuredClone(item);
   }
   realtime(name) { return new LocalChannel(name); }
+  get userId() { return this.db.session; }
+  // friends (stored for every account of this browser, so two tabs can test it)
+  readF() { try { return JSON.parse(localStorage.getItem(this.KEY + '.friends')) || []; } catch { return []; } }
+  writeF(l) { localStorage.setItem(this.KEY + '.friends', JSON.stringify(l)); }
+  async listFriends() {
+    const me = this.db.session, users = this.read().users || {};
+    return this.readF().filter((f) => f.a === me || f.b === me).map((f) => {
+      const o = f.a === me ? f.b : f.a, p = users[o]?.profile;
+      return p && { id: o, username: p.username, level: p.level, title: p.title, badge: p.badge, state: f.s === 'accepted' ? 'friend' : f.a === me ? 'outgoing' : 'incoming' };
+    }).filter(Boolean).sort((x, y) => x.username.localeCompare(y.username));
+  }
+  async addFriend(name) {
+    const me = this.db.session, users = this.read().users || {};
+    const n = String(name || '').trim().toLowerCase();
+    const other = Object.keys(users).find((id) => users[id].profile.username.toLowerCase() === n);
+    if (!other) throw new Error(`No player called "${String(name).trim()}"`);
+    if (other === me) throw new Error('That is you');
+    const L = this.readF();
+    const mine = L.find((f) => f.a === me && f.b === other), theirs = L.find((f) => f.a === other && f.b === me);
+    if (mine?.s === 'accepted' || theirs?.s === 'accepted') return { result: 'already', id: other };
+    if (mine) return { result: 'pending', id: other };
+    if (theirs) { theirs.s = 'accepted'; this.writeF(L); return { result: 'accepted', id: other }; }
+    L.push({ a: me, b: other, s: 'pending' }); this.writeF(L);
+    return { result: 'sent', id: other };
+  }
+  async respondFriend(from, accept) {
+    const me = this.db.session; let L = this.readF();
+    if (accept) L.forEach((f) => { if (f.a === from && f.b === me) f.s = 'accepted'; });
+    else L = L.filter((f) => !(f.a === from && f.b === me && f.s === 'pending'));
+    this.writeF(L);
+  }
+  async removeFriend(other) { const me = this.db.session; this.writeF(this.readF().filter((f) => !((f.a === me && f.b === other) || (f.a === other && f.b === me)))); }
 }
 
 // BroadcastChannel stand-in for Supabase Realtime (lets two tabs test online play).
@@ -210,6 +242,26 @@ class SupabaseBackend {
     return { id: data.id, def: data.def_id, float: data.float_value, seed: data.seed, created: Date.now(), isNew: true };
   }
   realtime(name) { return new SupabaseChannel(this.sb, name); }
+  get userId() { return this.user?.id; }
+  friendErr(error) {
+    const m = error?.message || String(error);
+    if (/function .* does not exist|Could not find the function|PGRST202|schema cache/i.test(m) || error?.code === 'PGRST202') return new Error('Friends need a one-time database update: run supabase/friends.sql in your Supabase SQL Editor.');
+    return new Error(m);
+  }
+  async listFriends() {
+    const { data, error } = await this.sb.rpc('list_friends');
+    if (error) throw this.friendErr(error);
+    return (data || []).map((r) => ({ id: r.id, username: r.username, level: r.level, title: r.title, badge: r.badge, state: r.state }));
+  }
+  async addFriend(name) {
+    const { data, error } = await this.sb.rpc('send_friend_request', { p_username: String(name || '').trim() });
+    if (error) throw this.friendErr(error);
+    const list = await this.listFriends().catch(() => []);
+    const other = list.find((f) => f.username.toLowerCase() === String(name).trim().toLowerCase());
+    return { result: data, id: other?.id };
+  }
+  async respondFriend(from, accept) { const { error } = await this.sb.rpc('respond_friend_request', { p_from: from, p_accept: !!accept }); if (error) throw this.friendErr(error); }
+  async removeFriend(other) { const { error } = await this.sb.rpc('remove_friend', { p_other: other }); if (error) throw this.friendErr(error); }
 }
 class SupabaseChannel {
   constructor(sb, name) { this.sb = sb; this.key = uid(); this.ch = sb.channel('fragline-' + name, { config: { presence: { key: this.key }, broadcast: { self: false } } }); this.cbs = []; }

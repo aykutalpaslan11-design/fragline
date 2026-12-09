@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from '../../vendor/addons/GLTFLoader.js';
 import { clone as cloneSkinned } from '../../vendor/addons/SkeletonUtils.js';
+import { setFPArmsSource } from './fparms.js';
 import { buildWeapon, buildCharacter as buildSimple, equipCharacter as equipSimple, poseCharacter as poseSimple, setGloveSource } from './models.js';
 
 const SRC = {};
@@ -25,11 +26,47 @@ export function loadAgents() {
       catch (e) { return fromJson(name).catch(() => { throw e; }); }
     };
     loading = Promise.all([
-      ...['ct', 't'].map((t) => load(`agent_${t}`).then((g) => { SRC[t] = g.scene; }).catch((e) => console.warn('agent model failed to load, using simple models', e))),
+      ...['ct', 't'].map((t) => load(`agent_${t}`).then((g) => { SRC[t] = g.scene; addCamo(g.scene, t); }).catch((e) => console.warn('agent model failed to load, using simple models', e))),
       load('glove').then((g) => setGloveSource(g.scene)).catch((e) => console.warn('glove failed to load', e)),
+      load('fp_arms').then((g) => setFPArmsSource(g.scene)).catch((e) => console.warn('first-person arms failed to load', e)),
     ]);
   }
   return loading;
+}
+
+// Procedural camouflage on the uniform (no textures to download): 3-tone noise pattern in the
+// model's own space, so it sticks to the cloth while the bones move.
+const CAMO = {
+  ct: { top: ['#3b4a5e', '#2b3646', '#56667c'], bottom: ['#2c3644', '#222a35', '#3d4a5b'], scale: 9 },
+  t: { top: ['#8c7552', '#6d5a3c', '#a89068'], bottom: ['#5a4831', '#473826', '#715c40'], scale: 7 },
+};
+function addCamo(scene, team) {
+  const C = CAMO[team];
+  scene.traverse((o) => {
+    if (!o.isMesh) return;
+    for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+      const tones = C[m.name]; if (!tones) continue;
+      const cols = tones.map((h) => new THREE.Color(h));
+      m.color.set(0xffffff);
+      m.onBeforeCompile = (sh) => {
+        sh.uniforms.camoA = { value: cols[0] }; sh.uniforms.camoB = { value: cols[1] }; sh.uniforms.camoC = { value: cols[2] }; sh.uniforms.camoS = { value: C.scale };
+        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vCamo;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvCamo = position;');
+        sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vCamo; uniform vec3 camoA; uniform vec3 camoB; uniform vec3 camoC; uniform float camoS;
+float chash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float cnoise(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(chash(i), chash(i + vec3(1,0,0)), f.x), mix(chash(i + vec3(0,1,0)), chash(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(chash(i + vec3(0,0,1)), chash(i + vec3(1,0,1)), f.x), mix(chash(i + vec3(0,1,1)), chash(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
+          .replace('#include <color_fragment>', `#include <color_fragment>
+{ vec3 q = vCamo * camoS; float n1 = cnoise(q) * 0.65 + cnoise(q * 2.3) * 0.35; float n2 = cnoise(q * 1.7 + 11.0) * 0.6 + cnoise(q * 4.1 + 3.0) * 0.4;
+  vec3 c = camoA; c = mix(c, camoB, smoothstep(0.55, 0.6, n1)); c = mix(c, camoC, smoothstep(0.6, 0.64, n2));
+  float weave = 0.94 + 0.06 * sin(vCamo.y * 900.0) * sin(vCamo.x * 900.0 + vCamo.z * 900.0);
+  diffuseColor.rgb *= c * weave; }`);
+      };
+      m.customProgramCacheKey = () => 'camo-' + team + '-' + m.name;
+      m.needsUpdate = true;
+    }
+  });
 }
 
 const BONES = ['root', 'pelvis', 'spine', 'chest', 'neck', 'head', 'clavicleR', 'upperarmR', 'forearmR', 'handR', 'clavicleL', 'upperarmL', 'forearmL', 'handL', 'thighR', 'shinR', 'footR', 'thighL', 'shinL', 'footL'];
