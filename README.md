@@ -1,6 +1,6 @@
 # FRAGLINE
 
-**Play it:** https://aykutalpaslan11-design.github.io/fragline/
+**Play it:** https://fragline-game.pages.dev/ (Cloudflare) · also https://aykutalpaslan11-design.github.io/fragline/
 
 > In this repository the website folder is `docs/`. Wherever this README says `site/`, use `docs/`.
 

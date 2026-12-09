@@ -256,5 +256,15 @@
 </div>
 
 <script type="module" src="js/main.js"></script>
+<script>
+  // if a file failed to download (bad connection, site just updated), offer a reload instead of hanging on "Loading…"
+  setTimeout(function () {
+    var l = document.getElementById('screen-loading');
+    if (l && l.classList.contains('active')) {
+      var t = document.getElementById('loading-text');
+      if (t) t.innerHTML = 'Still loading… <button onclick="location.reload()" style="margin-left:8px;padding:6px 12px;border-radius:4px;border:1px solid #ffb347;background:transparent;color:#ffb347;cursor:pointer">Reload</button>';
+    }
+  }, 15000);
+</script>
 </body>
 </html>
