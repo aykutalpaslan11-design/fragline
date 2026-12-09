@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FRAGLINE</title>
+<meta name="claude:search" content="FRAGLINE is a free tactical first-person shooter that runs in the browser, in the style of classic bomb-defusal games. Players fight bots or other players, earn XP from kills, level up for random weapon cases, and open them with a spinning reel to get skins and rare knives they can inspect in 3D. Dark menus with an amber accent, a desert town map, procedural 3D weapons.">
+<meta name="description" content="FRAGLINE: a free tactical browser shooter with skins, cases, bots and online matches.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%2311161d'/><path d='M14 46 L32 14 L50 46 Z' fill='none' stroke='%23ffb347' stroke-width='6' stroke-linejoin='round'/><circle cx='32' cy='36' r='5' fill='%23ffb347'/></svg>">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js" } }
+</script>
+<script src="vendor/supabase.js"></script>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="app">
+  <!-- ============ LOADING ============ -->
+  <section id="screen-loading" class="screen active">
+    <div class="loading-box">
+      <div class="logo big">FRAG<span>LINE</span></div>
+      <div class="loading-bar"><div id="loading-fill"></div></div>
+      <div id="loading-text">Loading…</div>
+    </div>
+  </section>
+
+  <!-- ============ AUTH ============ -->
+  <section id="screen-auth" class="screen">
+    <div class="auth-wrap">
+      <div class="logo big">FRAG<span>LINE</span></div>
+      <div class="auth-card">
+        <div class="auth-tabs">
+          <button class="auth-tab active" data-auth="login">Sign in</button>
+          <button class="auth-tab" data-auth="signup">Create account</button>
+        </div>
+        <form id="auth-form" autocomplete="on">
+          <label class="field signup-only"><span>Username</span><input id="auth-username" name="username" maxlength="16" autocomplete="username" placeholder="3–16 letters, numbers, _"></label>
+          <label class="field"><span id="auth-id-label">Email</span><input id="auth-email" name="email" autocomplete="email" placeholder="you@example.com"></label>
+          <label class="field"><span>Password</span><input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="At least 6 characters"></label>
+          <div id="auth-error" class="form-error"></div>
+          <button id="auth-submit" class="btn btn-go wide" type="submit">Sign in</button>
+        </form>
+        <div id="auth-mode-note" class="auth-note"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MAIN MENU ============ -->
+  <section id="screen-menu" class="screen">
+    <header class="topbar">
+      <div class="logo">FRAG<span>LINE</span></div>
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="play">Play</button>
+        <button class="nav-btn" data-tab="inventory">Inventory <b id="nav-inv-badge" class="pill hidden">0</b></button>
+        <button class="nav-btn" data-tab="career">Career</button>
+        <button class="nav-btn" data-tab="settings">Settings</button>
+      </nav>
+      <div class="profile-chip" id="profile-chip">
+        <div class="avatar" id="chip-avatar">?</div>
+        <div class="chip-info">
+          <div class="chip-name"><span id="chip-name">Player</span> <span id="chip-badge" class="badge-icon"></span></div>
+          <div class="chip-title" id="chip-title">Rookie</div>
+          <div class="xpbar"><div id="chip-xp-fill"></div></div>
+        </div>
+        <div class="level-hex" id="chip-level">1</div>
+        <button class="icon-btn" id="btn-logout" title="Sign out">⏻</button>
+      </div>
+    </header>
+
+    <div class="menu-body">
+      <!-- PLAY -->
+      <div class="tab active" id="tab-play">
+        <div class="play-panel">
+          <div class="seg" id="play-kind">
+            <button class="seg-btn active" data-kind="bots">Versus Bots</button>
+            <button class="seg-btn" data-kind="online">Online Matchmaking</button>
+          </div>
+          <div class="opt-group">
+            <div class="opt-label">Mode</div>
+            <div class="seg small" id="opt-mode">
+              <button class="seg-btn active" data-v="defuse">Defuse</button>
+              <button class="seg-btn" data-v="dm">Deathmatch</button>
+            </div>
+          </div>
+          <div class="opt-group">
+            <div class="opt-label">Team size</div>
+            <div class="seg small" id="opt-size">
+              <button class="seg-btn active" data-v="1">1v1</button>
+              <button class="seg-btn" data-v="2">2v2</button>
+              <button class="seg-btn" data-v="3">3v3</button>
+              <button class="seg-btn" data-v="5">5v5</button>
+            </div>
+          </div>
+          <div class="opt-group">
+            <div class="opt-label">Map</div>
+            <div class="map-cards" id="opt-map"></div>
+          </div>
+          <div class="opt-group bots-only">
+            <div class="opt-label">Bot difficulty</div>
+            <div class="seg small" id="opt-diff">
+              <button class="seg-btn" data-v="easy">Easy</button>
+              <button class="seg-btn active" data-v="normal">Normal</button>
+              <button class="seg-btn" data-v="hard">Hard</button>
+              <button class="seg-btn" data-v="expert">Expert</button>
+            </div>
+          </div>
+          <div class="opt-group bots-only">
+            <div class="opt-label">Your team</div>
+            <div class="seg small" id="opt-team">
+              <button class="seg-btn active" data-v="CT">Defenders</button>
+              <button class="seg-btn" data-v="T">Raiders</button>
+              <button class="seg-btn" data-v="auto">Random</button>
+            </div>
+          </div>
+          <div class="opt-group online-only">
+            <label class="check"><input type="checkbox" id="opt-fillbots" checked> Fill empty slots with bots after 45 s</label>
+            <div class="hint" id="online-hint"></div>
+          </div>
+          <button class="btn btn-go big" id="btn-go">GO</button>
+        </div>
+        <div class="menu-side">
+          <div class="card news">
+            <div class="card-title">Level up → free case</div>
+            <p>Every kill earns XP. Every level drops a random case. Milestone levels unlock titles, badges and special knife boxes.</p>
+            <div id="next-milestone" class="milestone"></div>
+          </div>
+          <div class="card news">
+            <div class="card-title">Controls</div>
+            <div class="keys">
+              <span><kbd>WASD</kbd> move</span><span><kbd>Shift</kbd> walk</span><span><kbd>Ctrl</kbd> crouch</span>
+              <span><kbd>Space</kbd> jump</span><span><kbd>R</kbd> reload</span><span><kbd>F</kbd> inspect</span>
+              <span><kbd>B</kbd> buy</span><span><kbd>E</kbd> plant / defuse</span><span><kbd>Tab</kbd> scores</span>
+              <span><kbd>1-5</kbd> weapons</span><span><kbd>Q</kbd> last weapon</span><span><kbd>G</kbd> drop</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- INVENTORY -->
+      <div class="tab" id="tab-inventory">
+        <div class="inv-head">
+          <div class="seg small" id="inv-filter">
+            <button class="seg-btn active" data-v="all">All</button>
+            <button class="seg-btn" data-v="case">Cases</button>
+            <button class="seg-btn" data-v="knife">Knives</button>
+            <button class="seg-btn" data-v="weapon">Weapons</button>
+          </div>
+          <div class="inv-count" id="inv-count"></div>
+        </div>
+        <div class="inv-grid" id="inv-grid"></div>
+      </div>
+
+      <!-- CAREER -->
+      <div class="tab" id="tab-career">
+        <div class="career" id="career"></div>
+      </div>
+
+      <!-- SETTINGS -->
+      <div class="tab" id="tab-settings">
+        <div class="settings" id="settings"></div>
+      </div>
+    </div>
+
+    <div class="queue-bar hidden" id="queue-bar">
+      <div class="queue-dot"></div>
+      <div class="queue-text"><b id="queue-title">Searching…</b><span id="queue-sub"></span></div>
+      <div class="queue-time" id="queue-time">00:00</div>
+      <button class="btn btn-ghost" id="queue-cancel">Cancel</button>
+    </div>
+  </section>
+
+  <!-- ============ GAME / HUD ============ -->
+  <section id="screen-game" class="screen">
+    <div id="hud">
+      <canvas id="radar" width="200" height="200"></canvas>
+      <div id="hud-money">$<span>800</span></div>
+      <div id="hud-top">
+        <div class="team-alive t" id="alive-T"></div>
+        <div class="score t" id="score-T">0</div>
+        <div class="timer" id="hud-timer">1:55</div>
+        <div class="score ct" id="score-CT">0</div>
+        <div class="team-alive ct" id="alive-CT"></div>
+      </div>
+      <div id="killfeed"></div>
+      <div id="hud-center-msg"></div>
+      <div id="hud-sub-msg"></div>
+      <canvas id="crosshair" width="120" height="120"></canvas>
+      <div id="hit-dirs"></div>
+      <div id="hud-bottom-left">
+        <div class="hp"><span class="ico">✚</span><span id="hud-hp">100</span></div>
+        <div class="ar"><span class="ico">⛨</span><span id="hud-armor">0</span></div>
+      </div>
+      <div id="hud-bottom-right">
+        <div id="hud-weapon-name">USP</div>
+        <div class="ammo"><span id="hud-mag">12</span><small>/<span id="hud-reserve">24</span></small></div>
+        <div id="hud-slots"></div>
+      </div>
+      <div id="hud-progress" class="hidden"><div class="lbl" id="hud-progress-lbl">Planting</div><div class="bar"><div id="hud-progress-fill"></div></div></div>
+      <div id="hud-bomb" class="hidden">💣</div>
+      <div id="scope-overlay" class="hidden"></div>
+      <div id="flash-overlay"></div>
+      <div id="damage-vignette"></div>
+      <div id="spectate-info" class="hidden"></div>
+      <div id="fps" class="hidden">0 fps</div>
+      <div id="net-info" class="hidden"></div>
+    </div>
+    <div id="buy-menu" class="overlay hidden"></div>
+    <div id="scoreboard" class="overlay hidden"></div>
+    <div id="pause-menu" class="overlay hidden">
+      <div class="pause-box">
+        <div class="logo">FRAG<span>LINE</span></div>
+        <button class="btn btn-go wide" id="btn-resume">Resume</button>
+        <button class="btn wide" id="btn-pause-settings">Settings</button>
+        <button class="btn btn-danger wide" id="btn-leave">Leave match</button>
+        <div class="hint">Click the game to lock the mouse.</div>
+      </div>
+    </div>
+    <div id="click-to-play" class="overlay hidden"><div>Click to play</div></div>
+    <div id="match-end" class="overlay hidden"></div>
+  </section>
+
+  <div id="modal-root"></div>
+  <div id="toasts"></div>
+</div>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
