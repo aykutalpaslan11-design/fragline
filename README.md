@@ -17,8 +17,9 @@ Everything runs on free services: static hosting + the Supabase free tier + peer
 - **Accounts:** sign up / sign in (email + password), CS2-style main menu with your agent and equipped weapon.
 - **Progression:** 20 XP per kill (+5 headshot, +40 win; bot matches 50–120% by difficulty). Every level needs more XP than the last. **Every level-up drops a random case**; milestone levels (5, 10, 15, 20, 25, 30, 40, 50, 75, 100) also give titles, badges, an Elite Case (10% knife) or a Legend Knife Box (guaranteed knife).
 - **Cases & skins:** 5 cases, 31 weapon skins across 5 rarities, wear values (float) and pattern seeds, CS-style spinning reel.
+- **Trade Up contracts:** 10 skins of one rarity → 1 skin of the next rarity (from the case of one of your skins, wear = their average). 5 Legendary skins → a ★ knife. Runs on the server online, so it can't be faked.
 - **Knives:** Karambit, Butterfly Knife, Bayonet in Vanilla, Night Ops, Damascus Steel, Case Hardened, Tiger Claw, Dusk Fade, Sapphire, Ruby, Black Pearl and **Emerald** — all obtainable from cases.
-- **Inspect:** press **F** in game. Every knife has its own inspect (karambit spins round your finger, butterfly flips open and shut, bayonet is tossed and caught, default knife turns in the hand); guns turn to show both sides. Works while walking. There is also a 3D inspect view in the inventory (drag to rotate, scroll to zoom).
+- **Inspect:** press **F** in game. Every knife has its own CS2-style inspect (karambit: three quick spins round your finger, catch, show both sides; butterfly: close-rollover-open twice, an aerial, catch; bayonet: tossed and caught; default knife turns in the hand), and the karambit and butterfly have trick draw animations too; guns turn to show both sides. Works while walking. There is also a 3D inspect view in the inventory (drag to rotate, scroll to zoom).
 - **First-person arms:** rigged arms with jointed fingers (made in Blender). Fingers wrap each grip, the support hand grabs the magazine when reloading, and lets go when a gun is inspected.
 - **Friends & lobbies:** add friends by username, see who is online, invite them to your lobby (up to 5) and play together — versus bots on one team, split teams, or queue for online matches as a group.
 - **Settings in game:** press Esc → Settings to change sensitivity, crosshair, keybinds and more without leaving the match.
@@ -55,7 +56,7 @@ Without GitHub: **Pages → Upload assets**, name the project (this becomes `you
 ### b) Real accounts, inventory and matchmaking — Supabase (free)
 1. Create a free project at <https://supabase.com>.
 2. Open **SQL Editor → New query**, paste all of `supabase/schema.sql`, click **Run**. (Safe to run again later.)
-   If your database was set up before friends were added, also run `supabase/friends.sql` once.
+   If your database was set up before friends / trade ups were added, also run `supabase/friends.sql` and `supabase/tradeup.sql` once.
 3. **Authentication → Sign In / Providers → Email:** turn **Confirm email** off if you want players to log in straight away (otherwise they must click the email link first).
 4. **Authentication → URL Configuration:** set *Site URL* to your Pages URL.
 5. **Project Settings → API:** copy the **Project URL** and the **anon public** key into `site/js/config.js`:
@@ -125,6 +126,7 @@ site/                 ← upload this folder
   vendor/             three.js + supabase-js (bundled, no CDN needed)
 supabase/schema.sql   database: tables, security, case/XP/friends functions
 supabase/friends.sql  friends only (for databases made before friends existed)
+supabase/tradeup.sql  trade up contracts only (same idea)
 tools/gen-sql.mjs     regenerates schema.sql from the item data
 ```
 

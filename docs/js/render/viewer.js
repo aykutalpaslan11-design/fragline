@@ -1,5 +1,6 @@
 // Menu background stage, the 3D inspect viewer, and item thumbnails.
 import * as THREE from 'three';
+import { knifeMotion, applyKnifeParts, KNIFE_INSPECT_TIME } from '../game/viewmodel.js';
 import { buildWeapon } from './models.js';
 import { buildCharacter, equipCharacter, poseCharacter } from './agents.js';
 import { ITEMS, CASES, RARITIES } from '../data/items.js';
@@ -105,12 +106,15 @@ export class Inspector {
     this.pivot.rotation.set(this.rotX, this.rotY, 0);
     const U = this.obj?.userData;
     if (U?.isKnife) {
-      const a = this.anim ? (this.t - this.anim.t0) / 2.2 : 1;
-      if (a >= 1) this.anim = null;
-      const r = Math.min(1, a);
-      if (U.parts.handleAGroup) { U.parts.handleBGroup.rotation.z = r < 0.5 ? Math.sin(r * 2 * Math.PI) * Math.PI : 0; U.parts.handleAGroup.rotation.z = r >= 0.5 && r < 1 ? -Math.sin((r - 0.5) * 2 * Math.PI) * Math.PI : 0; }
-      else if (this.anim) this.obj.rotation.x = r * Math.PI * 4;
-      else this.obj.rotation.x = 0;
+      // same knife tricks as the first-person inspect (CS2-style flips / spins / toss)
+      const kind = U.knifeKind, dur = KNIFE_INSPECT_TIME[kind] || 3.6;
+      const t = this.anim ? this.t - this.anim.t0 : 0;
+      if (this.anim && t >= dur) this.anim = null;
+      const m = this.anim ? knifeMotion(kind, t) : { blade: 0, hB: 0, spin: 0, r: [0, 0, 0] };
+      applyKnifeParts(U, m);
+      let roll = m.r?.[1] || 0;
+      if (this.anim && kind === 'tactical') roll = -Math.PI * 2 * Math.min(1, Math.max(0, (t - 0.6) / 1.6)) ** 2;
+      this.obj.rotation.x = roll;
     }
     const narrow = innerWidth < 1100;
     this.cam.aspect = innerWidth / innerHeight; this.cam.updateProjectionMatrix();

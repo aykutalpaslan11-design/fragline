@@ -203,3 +203,61 @@ export function itemDisplay(inv) {
   if (!it) return { name: inv.def, rarity: 'default', color: '#888' };
   return { ...it, color: RARITIES[it.rarity].color, wear: it.kind === 'case' || it.noWear ? '' : wearName(inv.float) };
 }
+
+// ------------------------------------------------------------ trade up contracts
+// 10 skins of one rarity -> 1 skin of the next rarity, from the collection (case) of one of the inputs
+// (picked at random, so 7 Viper + 3 Prism inputs = 70% Viper). 5 Legendary skins -> 1 ★ knife.
+// The new item's wear is the average wear of the inputs, mapped onto its own wear range.
+export const TRADE_NEXT = { blue: 'purple', purple: 'pink', pink: 'red', red: 'gold' };
+export const tradeNeed = (rarity) => (rarity === 'red' ? 5 : 10);
+export const COLLECTIONS = ['genesis', 'viper', 'prism'];
+export function collectionOf(defId) {
+  const r = ITEMS[defId]?.rarity;
+  return COLLECTIONS.find((c) => Array.isArray(CASES[c].items[r]) && CASES[c].items[r].includes(defId)) || null;
+}
+// possible results with their chance (0..1), for the contract screen
+export function tradeUpOutcomes(inputs) {
+  if (!inputs.length) return [];
+  const rarity = ITEMS[inputs[0].def]?.rarity, next = TRADE_NEXT[rarity];
+  if (!next) return [];
+  if (next === 'gold') {
+    const total = KNIFE_IDS.reduce((s, id) => s + ITEMS[id].weight, 0);
+    return KNIFE_IDS.map((id) => ({ def: id, chance: ITEMS[id].weight / total })).sort((a, b) => b.chance - a.chance);
+  }
+  const out = new Map();
+  const per = {};
+  for (const i of inputs) { const c = collectionOf(i.def); if (c && CASES[c].items[next]?.length) per[c] = (per[c] || 0) + 1; }
+  const n = Object.values(per).reduce((a, b) => a + b, 0);
+  for (const [c, k] of Object.entries(per)) {
+    const list = CASES[c].items[next];
+    for (const id of list) out.set(id, (out.get(id) || 0) + (k / n) / list.length);
+  }
+  return [...out.entries()].map(([def, chance]) => ({ def, chance })).sort((a, b) => b.chance - a.chance);
+}
+export function tradeUpFloat(inputs, outDef) {
+  const it = ITEMS[outDef];
+  if (it.noWear) return null;
+  const norm = inputs.map((i) => { const d = ITEMS[i.def], [a, b] = d.float || [0, 1]; return b > a && i.float != null ? (i.float - a) / (b - a) : 0; });
+  const avg = norm.reduce((s, v) => s + v, 0) / Math.max(1, norm.length);
+  const [f0, f1] = it.float || [0, 1];
+  return +(f0 + avg * (f1 - f0)).toFixed(6);
+}
+// offline roll (the online version runs in Postgres: supabase/tradeup.sql)
+export function rollTradeUp(inputs, rnd = Math.random) {
+  const outs = tradeUpOutcomes(inputs);
+  if (!outs.length) throw new Error('These items cannot be traded up');
+  let x = rnd(), def = outs[outs.length - 1].def;
+  for (const o of outs) { if ((x -= o.chance) <= 0) { def = o.def; break; } }
+  return { def, float: tradeUpFloat(inputs, def), seed: Math.floor(rnd() * 1000) };
+}
+export function tradeUpCheck(inputs) {
+  if (!inputs.length) return 'Add skins to the contract';
+  const r = ITEMS[inputs[0].def]?.rarity;
+  if (inputs.some((i) => ITEMS[i.def]?.kind !== 'skin')) return 'Only weapon skins can be traded up';
+  if (inputs.some((i) => ITEMS[i.def].rarity !== r)) return 'All skins must be the same rarity';
+  if (!TRADE_NEXT[r]) return 'That rarity cannot be traded up';
+  const need = tradeNeed(r);
+  if (inputs.length !== need) return `Add ${need - inputs.length} more ${RARITIES[r].name} skin${need - inputs.length === 1 ? '' : 's'}`;
+  if (!tradeUpOutcomes(inputs).length) return 'None of these collections has a higher rarity';
+  return null;
+}

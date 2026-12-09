@@ -258,5 +258,6 @@ grant execute on function public.username_taken(text) to anon, authenticated;
 `;
 // friends (also shipped on its own as supabase/friends.sql for existing projects)
 const friends = readFileSync(new URL('../supabase/friends.sql', import.meta.url), 'utf8');
-writeFileSync(new URL('../supabase/schema.sql', import.meta.url), sql + '\n' + friends);
+const tradeup = readFileSync(new URL('../supabase/tradeup.sql', import.meta.url), 'utf8');
+writeFileSync(new URL('../supabase/schema.sql', import.meta.url), sql + '\n' + friends + '\n' + tradeup);
 console.log(`schema.sql written: ${defs.length} items, ${caseItems.length} case entries, ${miles.length} milestones`);

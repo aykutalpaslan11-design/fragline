@@ -1,7 +1,7 @@
 // Accounts, profile, inventory, XP, case opening.
 // SupabaseBackend = real online accounts (free tier). LocalBackend = offline, saved in this browser.
 import { CONFIG } from './config.js';
-import { ITEMS, CASES, RANDOM_CASE_POOL, rollCase } from './data/items.js';
+import { ITEMS, CASES, RANDOM_CASE_POOL, rollCase, rollTradeUp, tradeUpCheck } from './data/items.js';
 import { XP, xpForLevel, MILESTONES } from './data/progression.js';
 import { uid, pick } from './util.js';
 
@@ -126,6 +126,20 @@ class LocalBackend {
     this.save();
     return structuredClone(item);
   }
+  async tradeUp(ids) {
+    const u = this.me();
+    if (new Set(ids).size !== ids.length) throw new Error('The same item was added twice');
+    const inputs = ids.map((id) => u.inventory.find((i) => i.id === id));
+    if (inputs.some((i) => !i)) throw new Error('You do not own all of those items');
+    const err = tradeUpCheck(inputs); if (err) throw new Error(err);
+    const roll = rollTradeUp(inputs);
+    u.inventory = u.inventory.filter((i) => !ids.includes(i.id));
+    for (const [slot, id] of Object.entries(u.profile.loadout)) if (ids.includes(id)) delete u.profile.loadout[slot];
+    const item = { id: uid(), def: roll.def, float: roll.float, seed: roll.seed, created: Date.now(), isNew: true };
+    u.inventory.unshift(item);
+    this.save();
+    return structuredClone(item);
+  }
   realtime(name) { return new LocalChannel(name); }
   get userId() { return this.db.session; }
   // friends (stored for every account of this browser, so two tabs can test it)
@@ -239,6 +253,14 @@ class SupabaseBackend {
   async openCase(itemId) {
     const { data, error } = await this.sb.rpc('open_case', { p_item: itemId });
     if (error) throw new Error(error.message);
+    return { id: data.id, def: data.def_id, float: data.float_value, seed: data.seed, created: Date.now(), isNew: true };
+  }
+  async tradeUp(ids) {
+    const { data, error } = await this.sb.rpc('trade_up', { p_items: ids });
+    if (error) {
+      if (/function .* does not exist|Could not find the function|PGRST202|schema cache/i.test(error.message || '')) throw new Error('Trade ups need a one-time database update: run supabase/tradeup.sql in your Supabase SQL Editor.');
+      throw new Error(error.message);
+    }
     return { id: data.id, def: data.def_id, float: data.float_value, seed: data.seed, created: Date.now(), isNew: true };
   }
   realtime(name) { return new SupabaseChannel(this.sb, name); }

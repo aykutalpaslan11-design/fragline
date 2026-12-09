@@ -57,15 +57,66 @@ const at = (t, k) => ({ ...k, t });
 const KNIFE_KEYS = {
   tactical: [KK(0, null), at(0.16, BACK([0.06, -0.1, -0.33])), at(0.42, BACK([0.055, -0.095, -0.33], 0.12)), at(0.6, PALM([0.06, -0.1, -0.33])),
     at(0.84, PALM([0.065, -0.1, -0.33], -0.1)), KK(1, null)],
-  karambit: [KK(0, null), at(0.13, BACK([0.05, -0.08, -0.34])), at(0.72, BACK([0.05, -0.08, -0.34], 0.05)), at(0.82, PALM([0.06, -0.09, -0.33])),
-    at(0.92, PALM([0.065, -0.095, -0.33], -0.1)), KK(1, null)],
-  butterfly: [KK(0, null), at(0.1, BACK([0.05, -0.085, -0.34])), at(0.68, BACK([0.05, -0.085, -0.34], 0.06)), at(0.8, PALM([0.06, -0.095, -0.33])),
-    at(0.92, PALM([0.065, -0.1, -0.33], -0.1)), KK(1, null)],
+  // karambit (4.2 s): raise, three quick spins round the index finger, catch, show one side, then the other
+  karambit: [KK(0, null), at(0.3 / 4.2, PALM([0.04, -0.045, -0.37], 0.05)), at(1.2 / 4.2, PALM([0.04, -0.045, -0.37], 0.1)),
+    at(1.62 / 4.2, BACK([0.055, -0.085, -0.33])), at(2.6 / 4.2, BACK([0.057, -0.088, -0.33], 0.1)), at(3.0 / 4.2, PALM([0.06, -0.09, -0.33], -0.1)),
+    at(3.55 / 4.2, PALM([0.062, -0.092, -0.33], -0.14)), KK(1, null)],
+  // butterfly (4.6 s): raise, close-rollover-open, close-rollover-open, aerial, catch, show both sides
+  butterfly: [KK(0, null), at(0.28 / 4.6, BACK([0.045, -0.075, -0.34])), at(2.08 / 4.6, BACK([0.045, -0.07, -0.34], 0.06)),
+    at(2.5 / 4.6, PALM([0.06, -0.09, -0.33])), at(3.45 / 4.6, PALM([0.065, -0.092, -0.33], -0.1)), at(3.9 / 4.6, BACK([0.055, -0.09, -0.33], 0.12)), KK(1, null)],
   bayonet: [KK(0, null), at(0.15, BACK([0.06, -0.1, -0.33])), at(0.3, BACK([0.055, -0.1, -0.33], 0.1)), at(0.36, BACK([0.055, -0.115, -0.33], 0.1)),
     at(0.6, BACK([0.055, -0.1, -0.33], 0.05)), at(0.74, PALM([0.06, -0.1, -0.33])), at(0.9, PALM([0.065, -0.1, -0.33], -0.1)), KK(1, null)],
 };
 
 const ease = (t) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+const inOut = (t) => { t = clamp(t, 0, 1); return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; };
+const win = (t, a, b) => inOut((t - a) / (b - a)); // 0 before a, eased 0..1 inside, 1 after b
+const hump = (t, a, b) => (t < a || t > b ? 0 : Math.sin(((t - a) / (b - a)) * Math.PI));
+// Knife trick timelines (seconds), CS2 style. Returns the knife's own motion in the hand:
+// blade / hB = butterfly blade + loose handle around the pin, spin = karambit round the ring,
+// p / r = the whole knife (toss, aerial), loose = fingers relaxing 0..1, open = fingers open 0..1.
+// pose the knife's moving parts: karambit turns round its ring, butterfly blade + loose handle round the pin
+export function applyKnifeParts(U, m) {
+  if (!U?.knifeKind) return;
+  if (U.knifeKind === 'karambit' && U.anchors.ring) {
+    const ring = U.anchors.ring, inner = U.inner.children[0];
+    if (!inner.userData.base) inner.userData.base = inner.position.clone();
+    const b = inner.userData.base, c = Math.cos(m.spin || 0), sn = Math.sin(m.spin || 0), vx = b.x - ring[0], vy = b.y - ring[1];
+    inner.position.set(ring[0] + vx * c - vy * sn, ring[1] + vx * sn + vy * c, b.z);
+    inner.rotation.z = m.spin || 0;
+  }
+  if (U.parts?.bladeGroup) { U.parts.bladeGroup.rotation.z = m.blade || 0; U.parts.handleBGroup.rotation.z = m.hB || 0; }
+}
+export const KNIFE_INSPECT_TIME = { karambit: 4.2, butterfly: 4.6, bayonet: 3.9, tactical: 3.6 };
+export function knifeMotion(kind, t, draw = false) {
+  const m = { blade: 0, hB: 0, spin: 0, p: [0, 0, 0], r: [0, 0, 0], loose: 0, open: 0 };
+  if (draw) {
+    // draw: butterfly flips open, karambit spins once
+    if (kind === 'butterfly') { m.blade = Math.PI + Math.PI * win(t, 0.05, 0.4); m.loose = hump(t, 0, 0.45) * 0.5; }
+    else if (kind === 'karambit') { m.spin = Math.PI * 2 * win(t, 0.05, 0.45); m.open = hump(t, 0.02, 0.48) * 0.8; }
+    return m;
+  }
+  if (kind === 'karambit') {
+    const spins = [[0.3, 0.62], [0.62, 0.92], [0.92, 1.2]];
+    for (const [a, b] of spins) m.spin += Math.PI * 2 * win(t, a, b);
+    if (t > 1.2 && t < 1.45) m.spin += 0.35 * Math.sin(((t - 1.2) / 0.25) * Math.PI) * (1 - (t - 1.2) / 0.25); // catch overshoot
+    m.open = Math.min(0.7, hump(t, 0.24, 1.26) * 1.4);
+  } else if (kind === 'butterfly') {
+    const F = [[0.3, 0.52], [0.74, 0.96], [0.98, 1.18], [1.4, 1.62]];
+    for (const [a, b] of F) m.blade += Math.PI * win(t, a, b);
+    m.hB = Math.PI * 2 * (win(t, 0.52, 0.74) - win(t, 1.18, 1.4));
+    // aerial: let go, the knife turns once over the hand, catch
+    const air = clamp((t - 1.66) / 0.42, 0, 1);
+    if (air > 0 && air < 1) { m.r = [0, -Math.PI * 2 * inOut(air), 0]; m.p = [0, 0, -0.05 * Math.sin(air * Math.PI)]; }
+    m.loose = 0.45 * hump(t, 0.25, 1.66);
+    m.open = Math.min(1, hump(t, 1.6, 2.12) * 1.6);
+  } else if (kind === 'bayonet') {
+    const air = clamp((t - 1.4) / 0.86, 0, 1);
+    if (air > 0 && air < 1) { const h = Math.sin(air * Math.PI) * 0.15; m.p = [0, 0, -h]; m.r = [0, -Math.PI * 2 * ease(air), 0]; }
+    m.open = clamp(hump(t, 1.17, 2.42) * 1.8, 0, 1);
+  }
+  return m;
+}
 const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
 const bell = (t, a, b) => (t < a || t > b ? 0 : Math.sin(((t - a) / (b - a)) * Math.PI));
 const seg = (r, a, b) => smooth((r - a) / (b - a)); // 0 before a, 1 after b
@@ -267,7 +318,13 @@ export class ViewModel {
       if (r >= 1) A.throw = null; else { pz -= 0.25 * ease(r); py += 0.1 * Math.sin(r * Math.PI); rx += 0.6 * r; handR = mixHands(handR, HANDS.open, seg(r, 0.25, 0.45)); }
     }
     // inspect
-    const kn = { p: [0, 0, 0], r: [0, 0, 0], blade: 0, hB: 0 };
+    const kn = { p: [0, 0, 0], r: [0, 0, 0], blade: 0, hB: 0, spin: 0 };
+    if (this.knifeKind && dp < 1 && !A.inspect) {
+      const m = knifeMotion(this.knifeKind, (t - A.draw), true);
+      Object.assign(kn, { blade: m.blade, hB: m.hB, spin: m.spin });
+      if (m.open) handR = mixHands(handR, { ...HANDS.open, index: HANDS.ring.index }, m.open);
+      if (m.loose) handR = mixHands(handR, HANDS.relaxed, m.loose);
+    }
     let absQ = null, absP = null;
     if (A.inspect) {
       const r = (t - A.inspect.t0) / A.inspect.dur;
@@ -311,17 +368,7 @@ export class ViewModel {
       const w = this.weapon;
       w.position.copy(this.knifeBase.p).add(_p.set(kn.p[0], kn.p[1], kn.p[2]));
       w.quaternion.setFromEuler(new THREE.Euler(kn.r[0], kn.r[1], kn.r[2], 'XYZ')).multiply(this.knifeBase.q);
-      if (this.knifeKind === 'karambit' && this.U.anchors.ring) {
-        // spin around the ring (the index finger), not the handle
-        const ring = this.U.anchors.ring, piv = this.U.inner;
-        const c = Math.cos(kn.spin || 0), s = Math.sin(kn.spin || 0);
-        const inner = piv.children[0];
-        if (!inner.userData.base) inner.userData.base = inner.position.clone();
-        const b = inner.userData.base, vx = b.x - ring[0], vy = b.y - ring[1];
-        inner.position.set(ring[0] + vx * c - vy * s, ring[1] + vx * s + vy * c, b.z);
-        inner.rotation.z = kn.spin || 0;
-      }
-      if (this.parts.bladeGroup) { this.parts.bladeGroup.rotation.z = kn.blade; this.parts.handleBGroup.rotation.z = kn.hB; }
+      applyKnifeParts(this.U, kn);
     }
     if (absQ) {
       // keep bob/sway/kick on top of the inspect pose
@@ -395,40 +442,29 @@ export class ViewModel {
     return o;
   }
 
-  // knife inspects: extra wrist motion (returned) + the knife's motion in the fist (written to kn)
+  // knife inspects: wrist accents (returned) + the knife's motion in the fist (written to kn)
   knifeInspect(r, kn) {
-    const kind = this.knifeKind;
+    const kind = this.knifeKind, t = r * (this.anim.inspect?.dur || 4);
+    const m = knifeMotion(kind, t);
+    Object.assign(kn, { blade: m.blade, hB: m.hB, spin: m.spin, p: m.p, r: m.r });
     const o = [0, 0, 0, 0, 0, 0];
+    let hand = kind === 'karambit' ? HANDS.ring : HANDS.knife;
     if (kind === 'karambit') {
-      // three spins around the index finger, through the ring
-      kn.spin = seg(r, 0.16, 0.7) * Math.PI * 6;
-      o[1] += 0.012 * bell(r, 0.16, 0.7);
-      o.hand = mixHands(HANDS.ring, { ...HANDS.open, index: HANDS.ring.index, thumb: [0.3, 0.2, 0.1] }, clamp(bell(r, 0.14, 0.72) * 1.5, 0, 1));
-      return o;
-    }
-    if (kind === 'butterfly') {
-      // blade closes, handle swings round, blade opens, handle swings back, then a full fan
-      const flick = (a, b) => (r > a ? ease((r - a) / (b - a)) : 0);
-      kn.blade = Math.PI * (flick(0.12, 0.21) + flick(0.33, 0.42)) + Math.PI * 2 * flick(0.54, 0.65);
-      kn.hB = Math.PI * 2 * flick(0.22, 0.32) - Math.PI * 2 * flick(0.43, 0.53);
-      o[5] += 0.3 * (bell(r, 0.12, 0.21) - bell(r, 0.33, 0.42)) + 0.25 * bell(r, 0.54, 0.65);
-      o[3] += 0.12 * (bell(r, 0.22, 0.32) - bell(r, 0.43, 0.53));
-      o.hand = mixHands(HANDS.knife, HANDS.relaxed, 0.4 * bell(r, 0.1, 0.67));
-      return o;
-    }
-    if (kind === 'bayonet') {
-      // toss it straight up out of the fist, end over end, and catch it
-      const air = clamp((r - 0.36) / 0.22, 0, 1);
-      if (air > 0 && air < 1) {
-        const h = Math.sin(air * Math.PI) * 0.15;
-        kn.p = [0, 0, -h];            // socket -Z = knuckles = up in this pose
-        kn.r = [0, -Math.PI * 2 * ease(air), 0]; // around the back of the hand = the blade's flat
-      }
-      o[1] -= 0.02 * bell(r, 0.3, 0.38) - 0.015 * bell(r, 0.56, 0.64); // dip to throw, give on the catch
-      o.hand = mixHands(HANDS.knife, HANDS.open, clamp(bell(r, 0.33, 0.6) * 1.8, 0, 1));
-      return o;
-    }
-    o[5] += 0.08 * Math.sin(r * Math.PI * 2) * bell(r, 0.15, 0.85);
+      // the hand pumps down with each spin, wrist rolls with the momentum
+      for (const [a, b] of [[0.3, 0.62], [0.62, 0.92], [0.92, 1.2]]) { const h = hump(t, a, b); o[1] -= 0.012 * h; o[3] += 0.12 * h; }
+      o[5] += 0.08 * hump(t, 1.2, 1.5);
+      hand = mixHands(HANDS.ring, { ...HANDS.open, index: HANDS.ring.index, thumb: [0.3, 0.2, 0.1] }, m.open);
+    } else if (kind === 'butterfly') {
+      // a wrist snap on every flip
+      o[5] += 0.24 * (hump(t, 0.3, 0.52) - hump(t, 0.74, 0.96) + hump(t, 0.98, 1.18) - hump(t, 1.4, 1.62));
+      o[3] += 0.1 * (hump(t, 0.52, 0.74) - hump(t, 1.18, 1.4));
+      o[1] += 0.015 * hump(t, 1.62, 1.75) - 0.02 * hump(t, 2.02, 2.2); // flick up for the aerial, give on the catch
+      hand = mixHands(mixHands(HANDS.knife, HANDS.relaxed, m.loose), HANDS.open, m.open);
+    } else if (kind === 'bayonet') {
+      o[1] -= 0.02 * hump(t, 1.17, 1.48) - 0.015 * hump(t, 2.18, 2.5);
+      hand = mixHands(HANDS.knife, HANDS.open, m.open);
+    } else o[5] += 0.08 * Math.sin(r * Math.PI * 2) * hump(r, 0.15, 0.85);
+    o.hand = hand;
     return o;
   }
 }

@@ -1,5 +1,5 @@
 // Main menu UI: auth, play, inventory (+ case opening + inspect), career, settings.
-import { ITEMS, CASES, RARITIES, caseOdds, caseItemList, wearName, itemDisplay, KNIFE_IDS } from '../data/items.js';
+import { ITEMS, CASES, RARITIES, caseOdds, caseItemList, wearName, itemDisplay, KNIFE_IDS, TRADE_NEXT, tradeNeed, tradeUpOutcomes, tradeUpCheck, tradeUpFloat } from '../data/items.js';
 import { renderSettingsPanel } from './settingsui.js';
 import { xpForLevel, TITLES, BADGES, MILESTONES, nextMilestone } from '../data/progression.js';
 import { MAP_DEFS, createMapData, renderRadar } from '../render/maps.js';
@@ -231,6 +231,7 @@ export class Menu {
   // ------------------------------------------------------------ inventory
   renderInventory() {
     const app = this.app, inv = app.inventory, lo = app.profile.loadout || {};
+    $('btn-tradeup').onclick = () => { audio.play('click'); this.openTradeUp(); };
     const equipped = new Set(Object.values(lo));
     $('inv-filter').querySelectorAll('.seg-btn').forEach((b) => { b.classList.toggle('active', b.dataset.v === this.invFilter); b.onclick = () => { this.invFilter = b.dataset.v; this.renderInventory(); }; });
     const list = inv.filter((i) => {
@@ -255,6 +256,78 @@ export class Menu {
       const it = inv.find((x) => x.id === el.dataset.id);
       if (ITEMS[it.def].kind === 'case') this.openCaseModal(it); else this.openInspect(it);
     });
+  }
+
+  // ------------------------------------------------------------ trade up contract
+  openTradeUp() {
+    const app = this.app, root = $('modal-root');
+    const wrap = document.createElement('div'); wrap.className = 'modal tu-modal';
+    wrap.innerHTML = `<div class="modal-box"><div class="tu-head"><h2>Trade Up Contract</h2><div class="seg small" id="tu-filter"></div><span class="grow"></span><button class="btn btn-ghost" id="tu-close">✕ Close</button></div>
+      <div class="tu-body"><div class="tu-left"><div class="tu-msg" style="margin-bottom:8px">Pick <b>10</b> skins of the same rarity to get one of the next rarity (5 Legendary skins → a ★ knife). The new skin comes from the case of one of your skins; its wear is the average of theirs.</div><div class="tu-pick" id="tu-pick"></div></div>
+      <div class="tu-right" id="tu-right"></div></div></div>`;
+    root.appendChild(wrap);
+    const sel = [];
+    let filter = 'blue';
+    const eligible = () => app.inventory.filter((i) => ITEMS[i.def]?.kind === 'skin' && TRADE_NEXT[ITEMS[i.def].rarity]);
+    const equipped = () => new Set(Object.values(app.profile.loadout || {}));
+    const close = () => { wrap.remove(); removeEventListener('keydown', esc); this.renderChip(); if (this.tab === 'inventory') this.renderInventory(); };
+    const esc = (e) => { if (e.key === 'Escape') close(); };
+    addEventListener('keydown', esc);
+    $('tu-close').onclick = close;
+    const thumb = (img, it) => app.thumbs.get(it, (u) => { img.src = u; });
+    const renderFilter = () => {
+      const counts = {}; for (const i of eligible()) counts[ITEMS[i.def].rarity] = (counts[ITEMS[i.def].rarity] || 0) + 1;
+      $('tu-filter').innerHTML = ['blue', 'purple', 'pink', 'red'].map((r) => `<button class="seg-btn${filter === r ? ' active' : ''}" data-r="${r}" style="color:${RARITIES[r].color}">${RARITIES[r].name} ${counts[r] || 0}</button>`).join('');
+      $('tu-filter').querySelectorAll('[data-r]').forEach((b) => b.onclick = () => { filter = b.dataset.r; if (sel.length && ITEMS[sel[0].def].rarity !== filter) sel.length = 0; render(); });
+    };
+    const render = () => {
+      renderFilter();
+      const eq = equipped();
+      const list = eligible().filter((i) => ITEMS[i.def].rarity === filter).sort((a, b) => (a.float ?? 1) - (b.float ?? 1));
+      const need = tradeNeed(filter), full = sel.length >= need;
+      $('tu-pick').innerHTML = list.length ? list.map((i) => { const d = itemDisplay(i), on = sel.includes(i); return `<div class="tu-item${on ? ' sel' : full ? ' off' : ''}" data-id="${i.id}"><img data-t="${i.id}"><div class="rb" style="background:${d.color}"></div><div class="nm">${escapeHtml(d.name)}</div><div class="sb">${d.wear || ''}${i.float != null ? ' · ' + i.float.toFixed(3) : ''}</div>${eq.has(i.id) ? '<span class="eq">EQUIPPED</span>' : ''}</div>`; }).join('')
+        : `<div class="empty">You have no ${RARITIES[filter].name} skins. Open cases to get more.</div>`;
+      $('tu-pick').querySelectorAll('img[data-t]').forEach((img) => thumb(img, list.find((x) => x.id === img.dataset.t)));
+      $('tu-pick').querySelectorAll('.tu-item').forEach((el) => el.onclick = () => {
+        const it = list.find((x) => x.id === el.dataset.id); const k = sel.indexOf(it);
+        if (k >= 0) sel.splice(k, 1); else if (sel.length < need) sel.push(it); else return;
+        audio.play('click'); render();
+      });
+      const outs = tradeUpOutcomes(sel), err = tradeUpCheck(sel);
+      const next = TRADE_NEXT[filter];
+      const fl = sel.length ? tradeUpFloat(sel, outs[0]?.def || sel[0].def) : null;
+      $('tu-right').innerHTML = `<div class="tu-sub">Your skins · ${sel.length} / ${need}</div>
+        <div class="tu-slots">${Array.from({ length: need }, (_, k) => { const it = sel[k]; return `<div class="tu-slot" data-k="${k}">${it ? `<img data-s="${k}"><div class="rb" style="background:${RARITIES[filter].color}"></div>` : '<span style="color:#3a4658;font-size:20px">+</span>'}</div>`; }).join('')}</div>
+        <div class="tu-sub">Possible results · ${RARITIES[next].name}</div>
+        <div class="tu-out">${sel.length ? outs.map((o) => { const d = ITEMS[o.def]; return `<div style="border-color:${RARITIES[d.rarity].color}"><span>${escapeHtml(d.name)}</span><b>${(o.chance * 100).toFixed(o.chance < 0.1 ? 1 : 0)}%</b></div>`; }).join('') : '<span class="tu-msg">Add skins to see what you can get.</span>'}</div>
+        ${fl != null && next !== 'gold' ? `<div class="tu-msg">Wear of the result: about <b>${wearName(fl)}</b> (${fl.toFixed(3)})</div>` : ''}
+        <div class="tu-msg" id="tu-err">${err && sel.length ? escapeHtml(err) : ''}</div>
+        <button class="btn btn-go big" id="tu-go" ${err ? 'disabled' : ''}>Sign contract</button>`;
+      $('tu-right').querySelectorAll('img[data-s]').forEach((img) => thumb(img, sel[+img.dataset.s]));
+      $('tu-right').querySelectorAll('.tu-slot').forEach((el) => el.onclick = () => { const k = +el.dataset.k; if (sel[k]) { sel.splice(k, 1); render(); } });
+      $('tu-go').onclick = async () => {
+        $('tu-go').disabled = true; $('tu-go').textContent = 'Signing…';
+        let item;
+        try { item = await app.backend.tradeUp(sel.map((i) => i.id)); }
+        catch (e) { toast(e.message || String(e)); $('tu-go').disabled = false; $('tu-go').textContent = 'Sign contract'; return; }
+        await app.refresh();
+        const d = itemDisplay(item);
+        audio.play('reveal', { rare: d.rarity === 'red' || d.rarity === 'gold' });
+        $('tu-right').innerHTML = `<div class="tu-result"><div class="tu-sub">Contract complete</div><img id="tu-res-img"><div style="color:${d.color};font-weight:800;letter-spacing:.1em;text-transform:uppercase;font-size:12px">${RARITIES[d.rarity].name}</div>
+          <div style="font-size:22px;font-weight:900">${escapeHtml(d.name)}</div><div class="tu-msg">${d.wear || ''}${item.float != null ? ' · float ' + item.float.toFixed(4) : ''}</div>
+          <div style="display:flex;gap:8px"><button class="btn btn-go" id="tu-insp">Inspect</button><button class="btn" id="tu-again">Another contract</button></div></div>`;
+        thumb($('tu-res-img'), item);
+        sel.length = 0; renderFilter();
+        const fresh = app.inventory.filter((i) => ITEMS[i.def]?.kind === 'skin' && ITEMS[i.def].rarity === filter);
+        $('tu-pick').querySelectorAll('.tu-item').forEach((el) => { if (!fresh.some((i) => i.id === el.dataset.id)) el.remove(); });
+        $('tu-insp').onclick = () => { close(); this.openInspect(app.inventory.find((i) => i.id === item.id) || item); };
+        $('tu-again').onclick = () => render();
+      };
+    };
+    // start on the lowest rarity you can actually fill
+    const counts = {}; for (const i of eligible()) counts[ITEMS[i.def].rarity] = (counts[ITEMS[i.def].rarity] || 0) + 1;
+    filter = ['blue', 'purple', 'pink', 'red'].find((r) => (counts[r] || 0) >= tradeNeed(r)) || ['blue', 'purple', 'pink', 'red'].find((r) => counts[r]) || 'blue';
+    render();
   }
 
   // ------------------------------------------------------------ inspect
