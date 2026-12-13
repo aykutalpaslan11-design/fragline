@@ -2,7 +2,7 @@
 // collision boxes, a nav grid for bots, a radar image and a textured 3D scene.
 import * as THREE from 'three';
 import { mergeGeometries } from '../../vendor/addons/BufferGeometryUtils.js';
-import { mapMaterial, makeTextTexture } from './textures.js';
+import { mapMaterial, makeTextTexture, MAP_SURFACE } from './textures.js';
 import { mulberry32, hashStr } from '../util.js';
 
 // cell codes
@@ -278,8 +278,39 @@ class GeoBatch {
   }
 }
 
+// occupancy (R) + floor height (G) over the grid, 4 texels per cell, blurred so it reads as soft AO
+function buildSurfaceTexture(map) {
+  const R = 4, w = map.W * R, h = map.H * R;
+  const occ = new Float32Array(w * h), fh = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const cx = Math.floor(x / R), cy = Math.floor(y / R);
+    const walk = map.walkable(cx, cy);
+    occ[y * w + x] = walk ? 0 : 1;
+    fh[y * w + x] = Math.round(Math.min(8, walk ? map.floorH(cx, cy) : 0) / 8 * 255);
+  }
+  const blur = (src, rad) => {
+    const tmp = new Float32Array(w * h), out = new Float32Array(w * h), n = rad * 2 + 1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let k = -rad; k <= rad; k++) s += src[y * w + Math.min(w - 1, Math.max(0, x + k))]; tmp[y * w + x] = s / n; }
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let s = 0; for (let k = -rad; k <= rad; k++) s += tmp[Math.min(h - 1, Math.max(0, y + k)) * w + x]; out[y * w + x] = s / n; }
+    return out;
+  };
+  const b = blur(blur(occ, 2), 2);
+  const data = new Uint8Array(w * h * 4);
+  for (let i = 0; i < w * h; i++) { data[i * 4] = Math.round(b[i] * 255); data[i * 4 + 1] = fh[i]; data[i * 4 + 3] = 255; }
+  const t = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  t.needsUpdate = true;
+  return t;
+}
+
 export function buildMapScene(map, quality = 'medium') {
   const group = new THREE.Group();
+  if (quality !== 'low') {
+    MAP_SURFACE.tex.value?.dispose?.();
+    MAP_SURFACE.tex.value = buildSurfaceTexture(map);
+    // texture row y maps to world z: x = ox + u*W*cell, z = oz + v*H*cell
+    MAP_SURFACE.bounds.value.set(map.ox, map.oz, map.W * map.cell, map.H * map.cell);
+  }
   const B = { plaster: new GeoBatch(), sandstone: new GeoBatch(), tiles: new GeoBatch(), sand: new GeoBatch(), wood: new GeoBatch(), metal: new GeoBatch(), concrete: new GeoBatch(), roof: new GeoBatch() };
   const { W, H, cell, ox, oz } = map;
   const rng = mulberry32(hashStr(map.id) + 99);
@@ -459,19 +490,68 @@ function buildPalms(map, quality) {
   return g;
 }
 
-// gradient sky dome
+// sky dome: gradient, sun disc + glow, drifting procedural clouds; plus a ring of distant dunes and
+// rooftops outside the playable area so the town doesn't float in an empty void
 export function buildSky(def) {
-  const geo = new THREE.SphereGeometry(400, 24, 12);
+  const g = new THREE.Group();
+  const geo = new THREE.SphereGeometry(400, 32, 16);
   const mat = new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthWrite: false,
-    uniforms: { top: { value: new THREE.Color(def.sky[0]) }, bottom: { value: new THREE.Color(def.sky[1]) }, sunDir: { value: new THREE.Vector3(...def.sun).normalize() } },
-    vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-    fragmentShader: `uniform vec3 top; uniform vec3 bottom; uniform vec3 sunDir; varying vec3 vP;
-      void main(){ float h = clamp(vP.y*1.4+0.15,0.0,1.0); vec3 c = mix(bottom, top, pow(h,0.7));
-      float s = max(dot(normalize(vP), sunDir),0.0); c += vec3(1.0,0.85,0.6)*pow(s,400.0)*2.0 + vec3(1.0,0.8,0.5)*pow(s,8.0)*0.25;
-      gl_FragColor = vec4(c,1.0); }`,
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    uniforms: { top: { value: new THREE.Color(def.sky[0]) }, bottom: { value: new THREE.Color(def.sky[1]) }, sunDir: { value: new THREE.Vector3(...def.sun).normalize() }, time: { value: 0 } },
+    vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position.z = gl_Position.w; }',
+    fragmentShader: `uniform vec3 top; uniform vec3 bottom; uniform vec3 sunDir; uniform float time; varying vec3 vP;
+      float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float n2(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f); return mix(mix(h2(i), h2(i+vec2(1,0)), f.x), mix(h2(i+vec2(0,1)), h2(i+vec2(1,1)), f.x), f.y); }
+      float fbm(vec2 p){ float s = 0.0, a = 0.5; for (int i = 0; i < 5; i++){ s += a * n2(p); p = p * 2.03 + 7.1; a *= 0.5; } return s; }
+      void main(){
+        vec3 d = normalize(vP);
+        float h = clamp(d.y * 1.3 + 0.08, 0.0, 1.0);
+        vec3 c = mix(bottom, top, pow(h, 0.55));
+        c = mix(c, bottom * 1.08, exp(-max(d.y, 0.0) * 14.0) * 0.6); // horizon haze
+        float s = max(dot(d, sunDir), 0.0);
+        c += vec3(1.0, 0.86, 0.62) * (pow(s, 900.0) * 30.0 + pow(s, 60.0) * 0.5 + pow(s, 6.0) * 0.18);
+        if (d.y > 0.0) {
+          vec2 uv = d.xz / (d.y + 0.12) * 0.9 + vec2(time * 0.004, time * 0.002);
+          float cl = smoothstep(0.52, 0.85, fbm(uv * 1.3));
+          float shade = fbm(uv * 1.3 + sunDir.xz * 0.06);
+          vec3 cc = mix(vec3(1.0, 0.98, 0.95) * 1.25, vec3(0.78, 0.8, 0.86), smoothstep(0.45, 0.8, shade)) + vec3(1.0, 0.8, 0.55) * pow(s, 8.0) * 0.6;
+          c = mix(c, cc, cl * smoothstep(0.0, 0.25, d.y) * 0.85);
+        }
+        gl_FragColor = vec4(c, 1.0);
+      }`,
   });
-  const m = new THREE.Mesh(geo, mat);
-  m.frustumCulled = false;
-  return m;
+  const sky = new THREE.Mesh(geo, mat); sky.frustumCulled = false; sky.renderOrder = -10;
+  g.add(sky); g.userData.skyMat = mat;
+  return g;
+}
+
+export function buildBackdrop(map, def) {
+  const g = new THREE.Group();
+  const R0 = Math.max(map.W, map.H) * map.cell * 0.5;
+  const rng = mulberry32(hashStr(map.id) + 7);
+  const sandM = new THREE.MeshStandardMaterial({ color: new THREE.Color(def.sky[1]).lerp(new THREE.Color(0xc9a46c), 0.7), roughness: 1 });
+  // dunes: a wide ring of rolling hills
+  const seg = 96, rings = 6, pos = [], idx = [];
+  for (let j = 0; j <= rings; j++) for (let i = 0; i <= seg; i++) {
+    const a = i / seg * Math.PI * 2, r = R0 + 25 + j * 38;
+    const hgt = j === 0 ? -1 : (Math.sin(a * 3 + j) * 0.5 + 0.5) * (6 + j * 5) + (Math.sin(a * 11 + j * 2.3) * 0.5 + 0.5) * 5 + rng() * 2;
+    pos.push(Math.cos(a) * r, hgt, Math.sin(a) * r);
+  }
+  for (let j = 0; j < rings; j++) for (let i = 0; i < seg; i++) { const a = j * (seg + 1) + i, b = a + seg + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+  const dg = new THREE.BufferGeometry(); dg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); dg.setIndex(idx); dg.computeVertexNormals();
+  const dunes = new THREE.Mesh(dg, sandM); g.add(dunes);
+  // flat sand apron under the outer edge of the map
+  const apron = new THREE.Mesh(new THREE.RingGeometry(R0 * 0.6, R0 + 40, 64, 1).rotateX(-Math.PI / 2), sandM); apron.position.y = -0.02; g.add(apron);
+  // distant rooftops just past the walls
+  const boxes = [];
+  for (let i = 0; i < 70; i++) {
+    const a = rng() * Math.PI * 2, r = R0 + 8 + rng() * 30;
+    const w = 4 + rng() * 9, d = 4 + rng() * 9, h = 5 + rng() * 9;
+    const b = new THREE.BoxGeometry(w, h, d); b.rotateY(a + rng() * 0.4); b.translate(Math.cos(a) * r, h / 2 - 0.5, Math.sin(a) * r);
+    boxes.push(b.toNonIndexed());
+  }
+  const houseM = new THREE.MeshStandardMaterial({ color: 0xcdb48c, roughness: 0.95 });
+  const town = new THREE.Mesh(mergeGeometries(boxes), houseM); g.add(town);
+  g.traverse((o) => { o.matrixAutoUpdate = false; o.updateMatrix(); });
+  return g;
 }

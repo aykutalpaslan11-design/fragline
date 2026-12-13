@@ -463,6 +463,8 @@ export class World {
       dmg = hp;
     }
     dmg = Math.max(1, Math.round(dmg));
+    // CS-style tagging: getting shot bleeds off ground speed
+    if (q.onGround && info.weapon !== 'suicide' && info.weapon !== 'fall' && q.vel) { const k = info.weapon === 'he' || info.weapon === 'c4' ? 0.8 : 0.45; q.vel.x *= k; q.vel.z *= k; }
     const before = q.health;
     q.health -= dmg;
     if (att) { att.dmgTo[q.id] = (att.dmgTo[q.id] || 0) + Math.min(dmg, before); att.damage += Math.min(dmg, before); }

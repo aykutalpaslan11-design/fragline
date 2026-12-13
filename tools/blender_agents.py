@@ -17,8 +17,10 @@ def srgb(h):
 
 
 TEAMS = {
-    'ct': dict(top='#3b4a5e', bottom='#2c3644', gear='#4d5866', dark='#1d2127', accent='#6aa7e8', lens='#0d141c', metal='#5a6068'),
-    't': dict(top='#8c7552', bottom='#5a4831', gear='#625f3e', dark='#2a2219', accent='#a8432c', lens='#d98a22', metal='#4f4a40'),
+    'ct': dict(top='#3b4a5e', bottom='#2c3644', gear='#4d5866', dark='#1d2127', accent='#6aa7e8', lens='#0d141c', metal='#5a6068',
+               skin='#c4936f', eye='#15110e', hair='#3a2a1e', web='#3a4452'),
+    't': dict(top='#8c7552', bottom='#5a4831', gear='#625f3e', dark='#2a2219', accent='#a8432c', lens='#d98a22', metal='#4f4a40',
+              skin='#a8724c', eye='#120d0a', hair='#1f1712', web='#4d4a30'),
 }
 
 
@@ -29,7 +31,8 @@ def reset():
 def make_mats(team):
     p = TEAMS[team]
     spec = {'top': (p['top'], .85, 0), 'bottom': (p['bottom'], .85, 0), 'gear': (p['gear'], .75, 0), 'dark': (p['dark'], .6, .05),
-            'accent': (p['accent'], .8, 0), 'lens': (p['lens'], .08, .6), 'metal': (p['metal'], .4, .7)}
+            'accent': (p['accent'], .8, 0), 'lens': (p['lens'], .08, .6), 'metal': (p['metal'], .4, .7),
+            'skin': (p['skin'], .55, 0), 'eye': (p['eye'], .15, 0), 'hair': (p['hair'], .9, 0), 'web': (p['web'], .85, 0)}
     mats = {}
     for k, (hexc, rough, metal) in spec.items():
         m = bpy.data.materials.new(k)
@@ -240,25 +243,41 @@ def build_gear(team, mats):
     M = mats
     g = []
     ct = team == 'ct'
-    # head (balaclava) + headgear
-    g.append(sphere('head', 0.112, (0, 0.012, 1.645), M['dark'], 'head', scale=(0.95, 1.02, 1.1)))
-    g.append(rbox('nose', (0.05, 0.05, 0.06), (0, 0.112, 1.635), M['dark'], 'head', bevel=0.02))
+    # head: a real face (skin, nose, brow, ears, eyes) under team headgear
+    g.append(sphere('head', 0.106, (0, 0.006, 1.648), M['skin'], 'head', scale=(0.88, 0.98, 1.1)))
+    g.append(sphere('jaw', 0.078, (0, 0.024, 1.59), M['skin'], 'head', scale=(0.9, 1.0, 0.8)))
+    g.append(sphere('nose', 0.015, (0, 0.104, 1.638), M['skin'], 'head', scale=(0.75, 1.0, 1.55)))
+    g.append(sphere('brow', 0.055, (0, 0.07, 1.676), M['skin'], 'head', scale=(1.3, 0.5, 0.32)))
+    for x in (1, -1):
+        g.append(sphere(f'ear{x}', 0.022, (0.094 * x, -0.004, 1.645), M['skin'], 'head', scale=(0.35, 0.75, 1.15)))
+        g.append(sphere(f'eye{x}', 0.011, (0.033 * x, 0.093, 1.66), M['eye'], 'head', segs=12, rings=8))
     if ct:
-        g.append(sphere('helmet', 0.136, (0, -0.004, 1.668), M['gear'], 'head', scale=(0.98, 1.06, 0.98), cut_below=-0.01))
-        g.append(torus('helmet_rim', 0.132, 0.012, (0, -0.004, 1.665), M['gear'], 'head', scale=(0.99, 1.07, 1)))
+        # balaclava over the lower face, ballistic helmet, headset, NVG mount, goggles pushed up on the helmet
+        g.append(sphere('bala', 0.1, (0, 0.02, 1.592), M['dark'], 'head', scale=(1.04, 1.1, 0.78)))
+        g.append(sphere('bala_back', 0.112, (0, -0.006, 1.64), M['dark'], 'head', scale=(0.95, 0.95, 1.08), cut_below=-0.06))
+        g.append(sphere('helmet', 0.136, (0, -0.004, 1.672), M['gear'], 'head', scale=(0.98, 1.06, 0.98), cut_below=-0.01))
+        g.append(torus('helmet_rim', 0.132, 0.012, (0, -0.004, 1.669), M['gear'], 'head', scale=(0.99, 1.07, 1)))
         for x in (1, -1):
-            g.append(rbox(f'rail{x}', (0.012, 0.09, 0.022), (0.136 * x, -0.005, 1.69), M['dark'], 'head', bevel=0.004))
-            g.append(cyl(f'cup{x}', 0.04, 0.035, (0.12 * x, 0.0, 1.635), M['dark'], 'head', rot=(0, math.pi / 2, 0), bevel=0.008))
-        g.append(rbox('nvg_mount', (0.05, 0.03, 0.04), (0, 0.12, 1.74), M['dark'], 'head', bevel=0.008))
-        g.append(rbox('goggles', (0.17, 0.035, 0.048), (0, 0.106, 1.665), M['lens'], 'head', bevel=0.014))
-        g.append(torus('strap', 0.111, 0.009, (0, 0.0, 1.665), M['dark'], 'head', scale=(0.95, 1.0, 1)))
+            g.append(rbox(f'rail{x}', (0.012, 0.09, 0.022), (0.137 * x, -0.005, 1.693), M['dark'], 'head', bevel=0.004))
+            g.append(cyl(f'cup{x}', 0.042, 0.035, (0.118 * x, 0.0, 1.64), M['dark'], 'head', rot=(0, math.pi / 2, 0), bevel=0.008))
+        g.append(torus('headband', 0.12, 0.008, (0, -0.005, 1.66), M['dark'], 'head', scale=(1.0, 0.5, 1.0), rot=(0, math.pi / 2, 0)))
+        g.append(rbox('mic', (0.01, 0.07, 0.01), (0.09, 0.09, 1.6), M['dark'], 'head', bevel=0.004, rot=(0, 0, 0.5)))
+        g.append(rbox('nvg_mount', (0.05, 0.03, 0.045), (0, 0.124, 1.745), M['dark'], 'head', bevel=0.008))
+        g.append(rbox('goggles', (0.17, 0.04, 0.05), (0, 0.112, 1.718), M['lens'], 'head', bevel=0.014, rot=(-0.35, 0, 0)))
+        g.append(torus('strap', 0.118, 0.009, (0, 0.0, 1.71), M['dark'], 'head', scale=(0.98, 1.0, 1)))
+        g.append(rbox('velcro', (0.07, 0.01, 0.035), (0, -0.14, 1.7), M['accent'], 'head', bevel=0.004, rot=(0.3, 0, 0)))
     else:
-        g.append(sphere('wrap', 0.12, (0, -0.006, 1.668), M['accent'], 'head', scale=(0.96, 1.04, 1.05), cut_below=-0.035))
-        g.append(torus('wrap_band', 0.113, 0.019, (0, 0.0, 1.69), M['accent'], 'head', scale=(0.96, 1.02, 1)))
-        g.append(rbox('goggles', (0.165, 0.035, 0.046), (0, 0.106, 1.66), M['lens'], 'head', bevel=0.014))
-        g.append(torus('strap', 0.11, 0.008, (0, 0.0, 1.66), M['dark'], 'head', scale=(0.95, 1.0, 1)))
+        # beanie, stubble beard, scarf; goggles on the forehead
+        g.append(sphere('beanie', 0.118, (0, -0.004, 1.68), M['accent'], 'head', scale=(0.96, 1.04, 1.0), cut_below=-0.02))
+        g.append(torus('beanie_fold', 0.108, 0.022, (0, -0.002, 1.695), M['accent'], 'head', scale=(0.97, 1.04, 1)))
+        g.append(sphere('beard', 0.08, (0, 0.03, 1.588), M['hair'], 'head', scale=(0.94, 1.0, 0.72), cut_below=-0.01))
+        g.append(rbox('moustache', (0.05, 0.012, 0.01), (0, 0.098, 1.612), M['hair'], 'head', bevel=0.004))
+        g.append(rbox('mouth', (0.028, 0.008, 0.005), (0, 0.095, 1.6), M['eye'], 'head', bevel=0.002))
+        g.append(rbox('goggles', (0.165, 0.035, 0.045), (0, 0.104, 1.715), M['lens'], 'head', bevel=0.014, rot=(-0.25, 0, 0)))
+        g.append(torus('strap', 0.112, 0.008, (0, 0.0, 1.71), M['dark'], 'head', scale=(0.96, 1.0, 1)))
         g.append(torus('scarf', 0.078, 0.038, (0, 0.012, 1.495), M['accent'], 'neck', scale=(1.1, 1.0, 0.8)))
-        g.append(rbox('scarf_tail', (0.09, 0.03, 0.12), (0.03, 0.08, 1.42), M['accent'], 'chest', bevel=0.012, rot=(0.25, 0, 0.15)))
+        g.append(torus('scarf2', 0.07, 0.03, (0, 0.02, 1.53), M['accent'], 'neck', scale=(1.12, 1.05, 0.7)))
+        g.append(rbox('scarf_tail', (0.09, 0.03, 0.14), (0.03, 0.09, 1.41), M['accent'], 'chest', bevel=0.012, rot=(0.25, 0, 0.15)))
     # torso gear
     if ct:
         g.append(rbox('plate_front', (0.33, 0.06, 0.3), (0, 0.13, 1.27), M['gear'], 'chest', bevel=0.022, segs=3))
@@ -271,6 +290,14 @@ def build_gear(team, mats):
             g.append(rbox(f'mag{i}', (0.072, 0.048, 0.11), (x, 0.174, 1.215), M['gear'], 'chest', bevel=0.012))
             g.append(rbox(f'magflap{i}', (0.075, 0.052, 0.02), (x, 0.175, 1.272), M['dark'], 'chest', bevel=0.006))
         g.append(rbox('admin', (0.16, 0.03, 0.08), (0, 0.167, 1.355), M['dark'], 'chest', bevel=0.01))
+        for row in range(3):  # MOLLE webbing on the back plate
+            g.append(rbox(f'molle{row}', (0.3, 0.012, 0.018), (0, -0.157, 1.19 + row * 0.05), M['web'], 'chest', bevel=0.004))
+        for x in (1, -1):
+            g.append(rbox(f'sidepouch{x}', (0.05, 0.09, 0.11), (0.19 * x, 0.02, 1.2), M['gear'], 'chest', bevel=0.015))
+            g.append(sphere(f'shoulderpad{x}', 0.07, (0.25 * x, 0.0, 1.405), M['gear'], f'upperarm.{"R" if x > 0 else "L"}', scale=(0.85, 1.0, 0.6), cut_below=-0.01))
+            s_ = 'R' if x > 0 else 'L'
+            g.append(rbox(f'holster{x}', (0.05, 0.1, 0.17), (0.17 * x, 0.02, 0.76), M['dark'], f'thigh.{s_}', bevel=0.015) if x > 0 else rbox(f'dump{x}', (0.06, 0.12, 0.1), (0.17 * x, -0.02, 0.86), M['gear'], f'thigh.{s_}', bevel=0.02))
+            g.append(cyl(f'legstrap{x}', 0.1, 0.02, (0.11 * x, 0.008, 0.7), M['web'], f'thigh.{s_}', verts=16))
         g.append(rbox('patch', (0.06, 0.01, 0.035), (0.1, 0.165, 1.355), M['accent'], 'chest', bevel=0.003))
         g.append(rbox('radio', (0.2, 0.08, 0.26), (0, -0.187, 1.29), M['dark'], 'chest', bevel=0.02))
         g.append(cyl('antenna', 0.006, 0.34, (0.07, -0.2, 1.57), M['dark'], 'chest', verts=8))
@@ -283,6 +310,12 @@ def build_gear(team, mats):
             g.append(rbox(f'hstrap{x}', (0.05, 0.25, 0.03), (0.105 * x, 0.0, 1.43), M['dark'], 'chest', bevel=0.01))
             g.append(rbox(f'pocket{x}', (0.035, 0.11, 0.13), (0.2 * x, 0.01, 0.73), M['bottom'], f'thigh.{"R" if x > 0 else "L"}', bevel=0.015))
         g.append(rbox('pack', (0.24, 0.1, 0.22), (0, -0.182, 1.2), M['gear'], 'chest', bevel=0.03, segs=3))
+        g.append(torus('collar', 0.085, 0.022, (0, -0.01, 1.47), M['top'], 'chest', scale=(1.25, 1.1, 0.6)))
+        g.append(rbox('zip', (0.012, 0.01, 0.2), (0, 0.128, 1.36), M['metal'], 'chest', bevel=0.003))
+        for x in (1, -1):
+            s_ = 'R' if x > 0 else 'L'
+            g.append(torus(f'sleeve{x}', 0.054, 0.018, (0.43 * x, 0.03, 1.1), M['top'], f'forearm.{s_}', rot=(0, 0.75 * x, 0.3)))
+            g.append(rbox(f'kneepatch{x}', (0.1, 0.03, 0.11), (0.11 * x, 0.075, 0.52), M['bottom'], f'shin.{s_}', bevel=0.02))
     # belt + pouches
     g.append(torus('belt', 0.168, 0.027, (0, 0.0, 0.99), M['dark'], 'pelvis', scale=(1.0, 0.72, 1.0)))
     g.append(rbox('buckle', (0.06, 0.02, 0.04), (0, 0.124, 0.99), M['metal'], 'pelvis', bevel=0.006))
@@ -299,6 +332,30 @@ def build_gear(team, mats):
         g.append(rbox(f'fingers{x}', (0.05, 0.05, 0.075), (0.522 * x, 0.11, 0.91), M['dark'], f'hand.{s}', bevel=0.02, rot=(0.25, 0, 0.3 * x)))
         g.append(rbox(f'thumb{x}', (0.02, 0.05, 0.022), (0.49 * x, 0.105, 0.96), M['dark'], f'hand.{s}', bevel=0.009, rot=(0.6, 0, 0.3 * x)))
     return g
+
+
+def bake_ao(obj):
+    # ambient occlusion baked into vertex colours (Cycles, CPU): crevices under the vest, armpits, between the legs
+    sc = bpy.context.scene
+    sc.render.engine = 'CYCLES'
+    sc.cycles.device = 'CPU'
+    sc.cycles.samples = 64
+    if not sc.world:
+        sc.world = bpy.data.worlds.new('w')
+    sc.world.light_settings.distance = 0.22
+    me = obj.data
+    attr = me.color_attributes.new(name='AO', type='FLOAT_COLOR', domain='POINT')
+    me.color_attributes.active_color = attr
+    me.attributes.active_color = attr
+    activate(obj)
+    sc.render.bake.target = 'VERTEX_COLORS'
+    bpy.ops.object.bake(type='AO')
+    # soften: keep the darkest creases at ~45% so lit cloth stays readable
+    for d in attr.data:
+        a = d.color[0]
+        v = 0.45 + 0.55 * (a ** 0.8)
+        d.color = (v, v, v, 1.0)
+    print('baked AO on', len(attr.data), 'verts')
 
 
 def build(team):
@@ -327,11 +384,13 @@ def build(team):
     bpy.ops.mesh.select_all(action='SELECT')
     bpy.ops.mesh.normals_make_consistent(inside=False)
     bpy.ops.object.mode_set(mode='OBJECT')
+    bake_ao(body)
     tris = sum(len(p.vertices) - 2 for p in body.data.polygons)
     bpy.ops.object.select_all(action='SELECT')
     path = os.path.join(OUT, f'agent_{team}.glb')
     bpy.ops.export_scene.gltf(filepath=path, export_format='GLB', use_selection=True, export_skins=True, export_animations=False,
-                              export_texcoords=False, export_normals=True, export_materials='EXPORT', export_yup=True)
+                              export_texcoords=False, export_normals=True, export_materials='EXPORT', export_yup=True,
+                              export_vertex_color='ACTIVE', export_active_vertex_color_when_no_material=True)
     print(f'EXPORTED {path} tris={tris} size={os.path.getsize(path)}')
 
 

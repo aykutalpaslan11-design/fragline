@@ -177,15 +177,24 @@ function setWorldQuat(bone, q) {
   bone.updateMatrixWorld(true);
 }
 
-// st: { phase, move 0..1, crouch 0..1, pitch, dead (seconds) , deadDir }
+// st: { phase, move 0..1, crouch 0..1, pitch, dead (seconds), deadDir ±1, deadSide -1..1, deadHead, air, fwd, side, fireT, reload 0..1, t }
+const sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 export function poseCharacter(ch, st) {
   const U = ch.userData;
   if (!U.agent) return poseSimple(ch, st);
   const B = U.bones, R = U.rest;
   for (const n in R) { B[n].quaternion.copy(R[n].q); B[n].position.copy(R[n].p); }
-  const cr = st.crouch || 0, mv = st.move || 0;
+  const dead = st.dead;
+  // death timeline: hit jolt → knees buckle → topple with gravity → small bounce/settle
+  const dT = dead ?? 0;
+  const buckle = dead != null ? sm(0.02, 0.32, dT) : 0;
+  const fallU = dead != null ? Math.min(1, Math.max(0, (dT - 0.1) / 0.5)) : 0;
+  const fall = fallU * fallU; // accelerates like gravity
+  const bounce = dead != null ? Math.sin(Math.min(1, Math.max(0, (dT - 0.6) / 0.22)) * Math.PI) * 0.08 * (1 - Math.min(1, Math.max(0, (dT - 0.6) / 0.22))) : 0;
+  const cr = Math.max(st.crouch || 0, buckle * 0.85), mv = dead != null ? 0 : st.move || 0;
+  const air = st.air || 0;
   // crouch: drop the hips (the bone's local axes are arbitrary, so move it in model space)
-  const drop = cr * 0.4 + Math.abs(Math.sin(st.phase * 2)) * 0.025 * mv;
+  const drop = cr * 0.4 + Math.abs(Math.sin(st.phase * 2)) * 0.03 * mv - air * 0.05;
   ch.updateMatrixWorld(true);
   if (B.pelvis) {
     const parentInv = new THREE.Matrix4().copy(B.pelvis.parent.matrixWorld).invert();
@@ -200,60 +209,83 @@ export function poseCharacter(ch, st) {
   const right = new THREE.Vector3(1, 0, 0).applyQuaternion(rootQ);
   const up = new THREE.Vector3(0, 1, 0);
   const base = ch.getWorldPosition(new THREE.Vector3());
-  // torso lean + aim pitch spread over spine, chest, head
-  const pitch = st.pitch || 0;
-  if (B.spine) { B.spine.rotateOnWorldAxis(right, pitch * 0.25 + cr * 0.18); B.spine.updateMatrixWorld(true); }
-  if (B.chest) { B.chest.rotateOnWorldAxis(right, pitch * 0.25); B.chest.updateMatrixWorld(true); }
-  if (B.head) { B.head.rotateOnWorldAxis(right, pitch * 0.35 - cr * 0.1); B.head.updateMatrixWorld(true); }
-  // legs: planted feet + stride
-  if (st.dead == null) {
-    for (const [s, side, ph] of [['R', 1, st.phase], ['L', -1, st.phase + Math.PI]]) {
-      const th = B['thigh' + s], sh = B['shin' + s], ft = B['foot' + s];
-      if (!th || !sh || !ft) continue;
-      const stride = (cr ? 0.16 : 0.3) * mv;
-      const along = Math.sin(ph) * stride;
-      const lift = Math.max(0, Math.cos(ph)) * (cr ? 0.06 : 0.13) * mv;
-      const spread = 0.11 + cr * 0.06;
-      const target = base.clone().add(right.clone().multiplyScalar(spread * side)).add(fwd.clone().multiplyScalar(along + cr * 0.05)).add(up.clone().multiplyScalar(0.1 + lift));
-      const pole = th.getWorldPosition(new THREE.Vector3()).add(fwd.clone().multiplyScalar(1.5)).add(right.clone().multiplyScalar(0.15 * side));
-      twoBoneIK(th, sh, ft, target, pole);
-      if (U.footRest[s]) setWorldQuat(ft, rootQ.clone().multiply(U.footRest[s]));
-    }
+  // torso: aim pitch spread over spine/chest/head, lean into the run, sway when strafing, breathe when idle
+  const pitch = dead != null ? 0 : st.pitch || 0;
+  const t = st.t || 0;
+  const lean = (st.fwd || 0) * 0.12 + air * -0.05, roll = -(st.side || 0) * 0.07;
+  const breathe = Math.sin(t * 1.7) * 0.012 * (1 - mv);
+  const kick = st.fireT != null ? Math.exp(-st.fireT * 18) * 0.09 : 0;
+  const jolt = dead != null ? Math.sin(sm(0, 0.12, dT) * Math.PI) * 0.35 * (st.deadHead ? 1.4 : 1) * -(st.deadDir || 1) : 0;
+  if (B.spine) { B.spine.rotateOnWorldAxis(right, pitch * 0.25 + cr * 0.18 + lean * 0.5 + breathe + jolt * 0.4); B.spine.rotateOnWorldAxis(fwd, roll); B.spine.updateMatrixWorld(true); }
+  if (B.chest) { B.chest.rotateOnWorldAxis(right, pitch * 0.25 + lean * 0.5 - kick * 0.6 + breathe + jolt * 0.6 - buckle * 0.25 * (st.deadDir || 1)); B.chest.updateMatrixWorld(true); }
+  if (B.head) {
+    B.head.rotateOnWorldAxis(right, pitch * 0.35 - cr * 0.1 - lean * 0.5 + jolt * (st.deadHead ? 1.2 : 0.5));
+    if (dead != null) B.head.rotateOnWorldAxis(fwd, (st.deadSide || 0) * 0.5 * fall);
+    B.head.updateMatrixWorld(true);
   }
-  // weapon: aim group at shoulder height, pitched with the view
+  // legs: planted feet + stride (feet tuck up while airborne, stay planted while crumpling)
+  for (const [s, side, ph] of [['R', 1, st.phase], ['L', -1, st.phase + Math.PI]]) {
+    const th = B['thigh' + s], sh = B['shin' + s], ft = B['foot' + s];
+    if (!th || !sh || !ft) continue;
+    const stride = (cr ? 0.16 : 0.32) * mv;
+    const along = Math.sin(ph) * stride;
+    const lift = Math.max(0, Math.cos(ph)) * (cr ? 0.06 : 0.14) * mv + air * (side > 0 ? 0.28 : 0.2);
+    const spread = 0.11 + cr * 0.06 + (dead != null ? 0.05 * buckle * side * (st.deadSide || 0.5) : 0);
+    const target = base.clone().add(right.clone().multiplyScalar(spread * side)).add(fwd.clone().multiplyScalar(along + cr * 0.05 + air * 0.08 * side)).add(up.clone().multiplyScalar(0.1 + lift));
+    const pole = th.getWorldPosition(new THREE.Vector3()).add(fwd.clone().multiplyScalar(1.5)).add(right.clone().multiplyScalar(0.15 * side));
+    twoBoneIK(th, sh, ft, target, pole);
+    if (U.footRest[s]) setWorldQuat(ft, rootQ.clone().multiply(U.footRest[s]));
+  }
+  // weapon: aim group at shoulder height, pitched with the view; recoil kick, lowered for reloads
   const chestP = (B.chest || B.spine).getWorldPosition(new THREE.Vector3());
   const local = ch.worldToLocal(chestP.clone());
-  U.aim.position.set(0, local.y + 0.13, 0);
-  U.aim.rotation.set(pitch, 0, 0);
+  const rl = st.reload != null ? Math.sin(Math.min(1, st.reload) * Math.PI) : 0;
+  U.aim.position.set(0, local.y + 0.13 - rl * 0.08, kick * 0.6);
+  U.aim.rotation.set(pitch + kick * 1.2 - rl * 0.5, rl * 0.25, -rl * 0.45);
   ch.updateMatrixWorld(true);
   // arms reach for the weapon
-  if (U.weapon && st.dead == null) {
+  const reach = (s, target, poleSide) => {
+    const ua = B['upperarm' + s], fa = B['forearm' + s], hd = B['hand' + s];
+    if (!ua || !fa || !hd || !target) return;
+    const shoulder = ua.getWorldPosition(new THREE.Vector3());
+    // aim the wrist a little short of the grip point so the glove wraps the gun
+    const wrist = target.clone().add(shoulder.clone().sub(target).normalize().multiplyScalar(0.06));
+    const pole = shoulder.clone().add(right.clone().multiplyScalar(0.5 * poleSide)).add(up.clone().multiplyScalar(-0.8)).add(fwd.clone().multiplyScalar(-0.2));
+    twoBoneIK(ua, fa, hd, wrist, pole);
+  };
+  if (U.weapon && dead == null) {
     const a = U.weapon.userData.anchors || {};
     const grip = new THREE.Vector3(0, -0.015, 0.0);
     U.weapon.localToWorld(grip);
     const h = U.hold || HOLD.rifle;
-    const sup = h.oneHand ? null : (() => { const s = a.support || [0.1, -0.02]; const v = new THREE.Vector3(0, s[1] - 0.01, -s[0]); U.weapon.localToWorld(v); return v; })();
-    const reach = (s, target, poleSide) => {
-      const ua = B['upperarm' + s], fa = B['forearm' + s], hd = B['hand' + s];
-      if (!ua || !fa || !hd || !target) return;
-      const shoulder = ua.getWorldPosition(new THREE.Vector3());
-      // aim the wrist a little short of the grip point so the glove wraps the gun
-      const wrist = target.clone().add(shoulder.clone().sub(target).normalize().multiplyScalar(0.06));
-      const pole = shoulder.clone().add(right.clone().multiplyScalar(0.5 * poleSide)).add(up.clone().multiplyScalar(-0.8)).add(fwd.clone().multiplyScalar(-0.2));
-      twoBoneIK(ua, fa, hd, wrist, pole);
-    };
+    let sup = h.oneHand ? null : (() => { const s = a.support || [0.1, -0.02]; const v = new THREE.Vector3(0, s[1] - 0.01, -s[0]); U.weapon.localToWorld(v); return v; })();
+    // reload: support hand drops to the belt for a fresh mag, then back up to the mag well
+    if (sup && rl > 0.05) {
+      const magP = new THREE.Vector3(0, -0.09, -(a.mag ? a.mag[0] : 0.06)); U.weapon.localToWorld(magP);
+      const belt = base.clone().add(up.clone().multiplyScalar(0.98 - cr * 0.35)).add(right.clone().multiplyScalar(-0.16)).add(fwd.clone().multiplyScalar(0.12));
+      const u = st.reload;
+      sup = u < 0.45 ? sup.clone().lerp(belt, sm(0.05, 0.3, u)) : belt.clone().lerp(magP, sm(0.45, 0.7, u)).lerp(sup, sm(0.8, 0.95, u));
+    }
     reach('R', grip, 1);
     if (sup) reach('L', sup, -1);
     else if (B.upperarmL) { // free arm hangs relaxed
       const sh = B.upperarmL.getWorldPosition(new THREE.Vector3());
-      reach('L', sh.clone().add(up.clone().multiplyScalar(-0.5)).add(right.clone().multiplyScalar(-0.12)).add(fwd.clone().multiplyScalar(0.12)), -1);
+      reach('L', sh.clone().add(up.clone().multiplyScalar(-0.5)).add(right.clone().multiplyScalar(-0.12)).add(fwd.clone().multiplyScalar(0.12 + mv * Math.sin(st.phase) * 0.15)), -1);
+    }
+  } else if (dead != null) {
+    // limp arms flung out to the sides; they end up splayed on the ground
+    for (const [s, sd] of [['R', 1], ['L', -1]]) {
+      const ua = B['upperarm' + s]; if (!ua) continue;
+      const sh = ua.getWorldPosition(new THREE.Vector3());
+      const out = 0.2 + 0.25 * buckle + 0.1 * sd * (st.deadSide || 0);
+      reach(s, sh.clone().add(right.clone().multiplyScalar(out * sd)).add(up.clone().multiplyScalar(-0.42 + 0.22 * fall)).add(fwd.clone().multiplyScalar(-0.3 * (st.deadDir || 1) * fall)), sd);
     }
   }
-  // death: fall over
-  if (st.dead != null) {
-    const t = Math.min(1, st.dead / 0.5);
-    U.body.rotation.x = t * t * (Math.PI / 2) * (st.deadDir || 1);
-    U.body.position.y = -t * 0.12;
-    U.aim.visible = t < 0.3;
-  } else { U.body.rotation.x = 0; U.body.position.y = 0; U.aim.visible = true; }
+  // death: topple about the feet, twist a little, settle on the ground (lifted so the body lies on, not in, the floor)
+  if (dead != null) {
+    const ang = (fall * (Math.PI / 2 - 0.1) - bounce) * (st.deadDir || 1);
+    U.body.rotation.set(ang, (st.deadSide || 0) * 0.35 * fall, (st.deadSide || 0) * 0.22 * fall);
+    U.body.position.set(0, Math.sin(Math.abs(ang)) * 0.16 * (1 - cr * 0.3), -Math.sin(ang) * 0.12 * buckle);
+    U.aim.visible = dT < 0.12;
+  } else { U.body.rotation.set(0, 0, 0); U.body.position.set(0, 0, 0); U.aim.visible = true; }
 }

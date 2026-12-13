@@ -487,11 +487,54 @@ export function mapMaterial(name, quality = 'medium') {
     params.normalScale = new THREE.Vector2(1, 1);
   }
   const m = new THREE.MeshStandardMaterial(params);
+  if (quality !== 'low') patchSurface(m, name);
   matCache[name + quality] = m;
   return m;
 }
 
+// Per-map world-space surface data, filled in by buildMapScene: an occupancy/floor-height texture
+// over the map's grid gives every surface cheap ambient occlusion (contact shadows at wall bases,
+// darker inside corners and next to crates), plus ground grime and large-scale colour variation
+// so the repeating textures don't read as tiles.
+export const MAP_SURFACE = { tex: { value: null }, bounds: { value: new THREE.Vector4(0, 0, 1, 1) }, aoStr: { value: 1 } };
+function patchSurface(m, name) {
+  const floorish = name === 'sand' || name === 'tiles';
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.flAOTex = MAP_SURFACE.tex; sh.uniforms.flAOB = MAP_SURFACE.bounds; sh.uniforms.flAOStr = MAP_SURFACE.aoStr;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vFlW; varying vec3 vFlN;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvFlW = (modelMatrix * vec4(transformed, 1.0)).xyz; vFlN = normalize(mat3(modelMatrix) * objectNormal);');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+varying vec3 vFlW; varying vec3 vFlN; uniform sampler2D flAOTex; uniform vec4 flAOB; uniform float flAOStr;
+float flH(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float flN(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(flH(i), flH(i + vec2(1.0, 0.0)), f.x), mix(flH(i + vec2(0.0, 1.0)), flH(i + vec2(1.0, 1.0)), f.x), f.y); }
+float flAo = 1.0; float flAbove = 10.0;`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+{
+  vec3 nrm = normalize(vFlN);
+  vec2 off = nrm.xz * 0.4;
+  vec4 a = texture2D(flAOTex, (vFlW.xz + off - flAOB.xy) / flAOB.zw);
+  flAbove = max(vFlW.y - a.g * 8.0, 0.0);
+  float up = smoothstep(0.6, 0.9, nrm.y);
+  float floorAo = 1.0 - 0.62 * smoothstep(0.12, 0.62, a.r);
+  float base = exp(-flAbove * 2.4), corner = smoothstep(0.48, 0.85, a.r) * exp(-flAbove * 0.35);
+  float wallAo = (1.0 - 0.5 * base) * (1.0 - 0.45 * corner);
+  flAo = mix(1.0, mix(wallAo, floorAo, up), flAOStr);
+  // broad, low-frequency colour variation + a little sun-bleaching up high
+  float mac = flN(vFlW.xz * 0.11 + vFlW.y * 0.07) * 0.6 + flN(vFlW.xz * 0.37 - vFlW.y * 0.21) * 0.4;
+  diffuseColor.rgb *= 0.86 + mac * 0.26;
+  // ground grime creeping up walls
+  ${floorish ? '' : 'diffuseColor.rgb *= mix(vec3(0.66, 0.6, 0.52), vec3(1.0), smoothstep(0.0, 0.85, flAbove + (1.0 - up) * flN(vFlW.xz * 3.0 + vFlW.y) * 0.25) * (1.0 - up) + up);'}
+}`)
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>
+reflectedLight.indirectDiffuse *= flAo; reflectedLight.indirectSpecular *= flAo; reflectedLight.directDiffuse *= mix(1.0, flAo, 0.4);`);
+  };
+  m.customProgramCacheKey = () => 'flsurf-' + name;
+}
+
 export function makeSpriteTexture(kind = 'smoke') {
+  if (kind === 'muzzle') return muzzleTexture();
+  if (kind === 'spark') return sparkTexture();
   const S = 128, c = canvas(S, S), x = c.getContext('2d');
   const g = x.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
   if (kind === 'smoke') { g.addColorStop(0, 'rgba(210,210,210,1)'); g.addColorStop(0.5, 'rgba(190,190,190,.6)'); g.addColorStop(1, 'rgba(180,180,180,0)'); }
@@ -515,4 +558,31 @@ export function makeTextTexture(text, color = '#fff', size = 256, font = '900 18
   x.fillStyle = color; x.globalAlpha = 0.85; x.fillText(text, size / 2, size / 2 + 8);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
+}
+
+// star-shaped muzzle flash: hot white core, orange petals
+function muzzleTexture() {
+  const S = 256, c = canvas(S, S), x = c.getContext('2d'), r = mulberry32(42);
+  x.translate(S / 2, S / 2);
+  x.globalCompositeOperation = 'lighter';
+  const petals = 7;
+  for (let i = 0; i < petals; i++) {
+    const a = i / petals * Math.PI * 2 + r() * 0.3, len = S * (0.3 + r() * 0.18), w = S * (0.05 + r() * 0.03);
+    x.save(); x.rotate(a);
+    const g = x.createLinearGradient(0, 0, len, 0);
+    g.addColorStop(0, 'rgba(255,240,200,0.95)'); g.addColorStop(0.35, 'rgba(255,170,60,0.75)'); g.addColorStop(1, 'rgba(255,90,10,0)');
+    x.fillStyle = g; x.beginPath(); x.moveTo(0, -w); x.quadraticCurveTo(len * 0.5, -w * 0.6, len, 0); x.quadraticCurveTo(len * 0.5, w * 0.6, 0, w); x.closePath(); x.fill();
+    x.restore();
+  }
+  const core = x.createRadialGradient(0, 0, 0, 0, 0, S * 0.2);
+  core.addColorStop(0, 'rgba(255,255,245,1)'); core.addColorStop(0.4, 'rgba(255,220,140,0.8)'); core.addColorStop(1, 'rgba(255,140,30,0)');
+  x.fillStyle = core; x.beginPath(); x.arc(0, 0, S * 0.2, 0, 7); x.fill();
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function sparkTexture() {
+  const S = 64, c = canvas(S, S), x = c.getContext('2d');
+  const g = x.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  g.addColorStop(0, 'rgba(255,255,230,1)'); g.addColorStop(0.2, 'rgba(255,210,120,.9)'); g.addColorStop(1, 'rgba(255,120,20,0)');
+  x.fillStyle = g; x.fillRect(0, 0, S, S);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }

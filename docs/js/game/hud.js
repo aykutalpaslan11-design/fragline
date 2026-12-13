@@ -2,7 +2,7 @@
 import { WEAPONS, GEAR, BUY_LAYOUT, TEAM_NAMES } from '../data/weapons.js';
 import { renderRadar } from '../render/maps.js';
 import { fmtTime, escapeHtml } from '../util.js';
-import { settings, drawCrosshair } from '../settings.js';
+import { settings, drawCrosshair, keyName } from '../settings.js';
 import { BADGES, TITLES } from '../data/progression.js';
 
 const $ = (id) => document.getElementById(id);
@@ -66,7 +66,7 @@ export class Hud {
       this.set('ar', E.ar, p.armor + (p.helmet ? '⛑' : ''));
       const wid = p === me ? w.weaponId(p) : (p.netWeapon || w.weaponId(p));
       this.set('wn', E.wname, WEAPONS[wid]?.name || '');
-      const a = p === me ? w.ammo(p) : null;
+      const a0 = p.inv ? w.ammo(p) : null, a = a0 && a0.mag != null ? a0 : null;
       this.set('mag', E.mag, a ? a.mag : wid === 'knife' ? '' : wid ? '1' : '');
       this.set('res', E.res, a ? a.reserve : '');
       E.res.parentElement.style.display = a ? '' : 'none';
@@ -116,7 +116,7 @@ export class Hud {
       E.spec.classList.remove('hidden');
       const k = me && me.killedBy ? w.players.get(me.killedBy) : null;
       const left = w.cfg.mode === 'dm' && me?.respawnAt ? `Respawning in ${Math.max(0, Math.ceil(me.respawnAt - w.time))}…` : '';
-      const html = `${target ? `Spectating <b>${escapeHtml(target.name)}</b>` : ''}${k ? `<br><small>Killed by ${escapeHtml(k.name)}${k.health != null ? ` (${k.health} HP left)` : ''}</small>` : ''}${left ? '<br>' + left : ''}${target ? '<br><small>Click to switch player</small>' : ''}`;
+      const html = `${target ? `Spectating <b>${escapeHtml(target.name)}</b>` : ''}${k ? `<br><small>Killed by ${escapeHtml(k.name)}${k.health != null ? ` (${k.health} HP left)` : ''}</small>` : ''}${left ? '<br>' + left : ''}${target ? `<br><small>Click: next player · ${escapeHtml(keyName(settings.binds.jump[0]))}: ${g.specFirst ? 'third' : 'first'} person</small>` : ''}`;
       if (this.last.spec !== html) { this.last.spec = html; E.spec.innerHTML = html; }
     } else E.spec.classList.add('hidden');
     if (settings.showFps) this.set('fps', E.fps, `${st.fps} fps` + (g.showPos && me ? `  pos ${me.pos.x.toFixed(1)} ${me.pos.y.toFixed(1)} ${me.pos.z.toFixed(1)}  speed ${Math.hypot(me.vel.x, me.vel.z).toFixed(1)}` : ''));

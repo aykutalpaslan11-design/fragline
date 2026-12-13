@@ -12,20 +12,35 @@ function holeTexture() {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
 
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _v4 = new THREE.Vector3();
+
 export class Effects {
   constructor(scene, quality) {
     this.scene = scene; this.q = quality;
     this.group = new THREE.Group(); scene.add(this.group);
     this.time = 0;
-    // tracers
+    // tracers: short bright streaks that fly down the bullet path (billboarded around their axis)
     this.tracers = [];
-    const tm = new THREE.LineBasicMaterial({ color: 0xffe2a0, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false });
-    for (let i = 0; i < 24; i++) {
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6), 3));
-      const l = new THREE.Line(g, tm.clone()); l.visible = false; l.frustumCulled = false; this.group.add(l);
-      this.tracers.push({ l, until: 0 });
+    const tmat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { color: { value: new THREE.Color(1.0, 0.82, 0.5).multiplyScalar(3) } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: 'uniform vec3 color; uniform float alpha; varying vec2 vUv; void main(){ float w = 1.0 - abs(vUv.y - 0.5) * 2.0; float a = pow(w, 2.0) * smoothstep(0.0, 0.7, vUv.x); gl_FragColor = vec4(color * a * alpha, a * alpha); }',
+    });
+    for (let i = 0; i < 32; i++) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(12), 3));
+      g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2)); g.setIndex([0, 1, 2, 0, 2, 3]);
+      const m = tmat.clone(); m.uniforms = { color: tmat.uniforms.color, alpha: { value: 1 } };
+      const l = new THREE.Mesh(g, m); l.visible = false; l.frustumCulled = false; this.group.add(l);
+      this.tracers.push({ l, from: new THREE.Vector3(), dir: new THREE.Vector3(), len: 0, t: 0, alpha: 1 });
     }
     this.ti = 0;
+    // sparks + blood droplets: pooled particles
+    this.sparks = this.makePool(160, makeSpriteTexture('spark'), THREE.AdditiveBlending, 0.05);
+    this.drops = this.makePool(160, this.tex0 = makeSpriteTexture('soft'), THREE.NormalBlending, 0.07);
+    // one dynamic muzzle light (high quality only) so shots light up walls and faces
+    if (quality === 'high') { this.mLight = new THREE.PointLight(0xffa850, 0, 7, 2); this.group.add(this.mLight); this.mLightT = 0; }
     // decals
     this.holeMat = new THREE.MeshBasicMaterial({ map: holeTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
     this.holeGeo = new THREE.PlaneGeometry(0.09, 0.09);
@@ -33,14 +48,52 @@ export class Effects {
     const maxHoles = quality === 'low' ? 30 : 80;
     for (let i = 0; i < maxHoles; i++) { const m = new THREE.Mesh(this.holeGeo, this.holeMat); m.visible = false; this.group.add(m); this.holes.push(m); }
     // sprites
-    this.tex = { smoke: makeSpriteTexture('smoke'), flash: makeSpriteTexture('flash'), soft: makeSpriteTexture('soft') };
+    this.tex = { smoke: makeSpriteTexture('smoke'), flash: makeSpriteTexture('flash'), soft: makeSpriteTexture('soft'), muzzle: makeSpriteTexture('muzzle') };
     this.puffs = [];
     this.smokes = new Map();
     this.nades = new Map();
     this.bombMesh = buildBomb(); this.bombMesh.scale.setScalar(1.6); this.bombMesh.visible = false; this.group.add(this.bombMesh);
     this.shake = 0;
   }
+  makePool(n, map, blending, size) {
+    const g = new THREE.BufferGeometry();
+    const pos = new Float32Array(n * 3).fill(1e5), col = new Float32Array(n * 3);
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const pts = new THREE.Points(g, new THREE.PointsMaterial({ size, map, vertexColors: true, transparent: true, depthWrite: false, blending, sizeAttenuation: true }));
+    pts.frustumCulled = false; this.group.add(pts);
+    return { pts, n, i: 0, v: new Float32Array(n * 3), life: new Float32Array(n), t: new Float32Array(n), base: new Float32Array(n * 3), drag: 0 };
+  }
+  emit(P, pos, vel, life, rgb) {
+    const k = P.i++ % P.n, a = P.pts.geometry.attributes.position.array;
+    a[k * 3] = pos[0]; a[k * 3 + 1] = pos[1]; a[k * 3 + 2] = pos[2];
+    P.v[k * 3] = vel[0]; P.v[k * 3 + 1] = vel[1]; P.v[k * 3 + 2] = vel[2];
+    P.life[k] = life; P.t[k] = 0; P.base[k * 3] = rgb[0]; P.base[k * 3 + 1] = rgb[1]; P.base[k * 3 + 2] = rgb[2];
+  }
+  stepPool(P, dt, grav, fadeColor) {
+    const a = P.pts.geometry.attributes.position.array, c = P.pts.geometry.attributes.color.array;
+    for (let k = 0; k < P.n; k++) {
+      if (P.life[k] <= 0) continue;
+      P.t[k] += dt;
+      if (P.t[k] >= P.life[k]) { P.life[k] = 0; a[k * 3 + 1] = 1e5; continue; }
+      P.v[k * 3 + 1] -= grav * dt;
+      a[k * 3] += P.v[k * 3] * dt; a[k * 3 + 1] += P.v[k * 3 + 1] * dt; a[k * 3 + 2] += P.v[k * 3 + 2] * dt;
+      const f = 1 - P.t[k] / P.life[k], m = fadeColor ? f : 1;
+      c[k * 3] = P.base[k * 3] * m; c[k * 3 + 1] = P.base[k * 3 + 1] * m * (fadeColor ? f : 1); c[k * 3 + 2] = P.base[k * 3 + 2] * m * (fadeColor ? f * f : 1);
+    }
+    P.pts.geometry.attributes.position.needsUpdate = true; P.pts.geometry.attributes.color.needsUpdate = true;
+  }
+  flashLight(pos, strength = 1) {
+    if (!this.mLight) return;
+    this.mLight.position.set(pos[0], pos[1], pos[2]); this.mLight.intensity = 9 * strength; this.mLightT = 0.05;
+  }
   tracer(from, to, alpha = 0.7) {
+    const tr = this.tracers[this.ti++ % this.tracers.length];
+    tr.from.set(from[0], from[1] - 0.04, from[2]);
+    tr.dir.set(to[0] - tr.from.x, to[1] - tr.from.y, to[2] - tr.from.z);
+    tr.len = tr.dir.length() || 1; tr.dir.divideScalar(tr.len);
+    tr.t = 0; tr.alpha = alpha; tr.l.visible = true;
+  }
+  _oldTracer(from, to, alpha = 0.7) {
     const tr = this.tracers[this.ti++ % this.tracers.length];
     // start the line a bit in front of the shooter
     const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2], d = Math.hypot(dx, dy, dz) || 1;
@@ -57,19 +110,34 @@ export class Effects {
       m.lookAt(pos[0] + normal[0], pos[1] + normal[1], pos[2] + normal[2]);
       m.rotateZ(Math.random() * 6); m.visible = true;
     }
-    this.puff(pos, 0x9a8a70, 0.25, 0.35, 0.5);
+    this.puff(pos, 0xb3a184, 0.22, 0.5, 0.55, 'smoke', 3);
+    const n = normal || [0, 1, 0];
+    const cnt = this.q === 'low' ? 3 : 7;
+    for (let i = 0; i < cnt; i++) {
+      const sp = 3 + Math.random() * 5;
+      this.emit(this.sparks, pos, [(n[0] + (Math.random() - 0.5) * 1.4) * sp, (n[1] + Math.random() * 0.9) * sp, (n[2] + (Math.random() - 0.5) * 1.4) * sp], 0.12 + Math.random() * 0.2, [3, 2.2, 1.2]);
+    }
+    for (let i = 0; i < 3; i++) this.emit(this.drops, pos, [(n[0] + (Math.random() - 0.5)) * 1.5, (n[1] + Math.random()) * 1.6, (n[2] + (Math.random() - 0.5)) * 1.5], 0.5 + Math.random() * 0.4, [0.45, 0.38, 0.3]);
   }
-  blood(pos) { this.puff(pos, 0x8a0f0f, 0.35, 0.3, 0.85); }
+  blood(pos, dir) {
+    this.puff(pos, 0x7a0a0a, 0.3, 0.35, 0.9, 'smoke', 2.5);
+    const d = dir || [0, 0, 0];
+    for (let i = 0; i < (this.q === 'low' ? 5 : 14); i++) {
+      const sp = 1.5 + Math.random() * 3.5;
+      this.emit(this.drops, pos, [d[0] * sp + (Math.random() - 0.5) * 2.2, Math.random() * 2.2, d[2] * sp + (Math.random() - 0.5) * 2.2], 0.35 + Math.random() * 0.4, [0.42, 0.02, 0.02]);
+    }
+  }
   puff(pos, color, size, life, opacity = 0.6, tex = 'soft', grow = 2) {
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex[tex], color, transparent: true, opacity, depthWrite: false }));
     s.position.set(pos[0], pos[1], pos[2]); s.scale.setScalar(size);
     this.group.add(s);
     this.puffs.push({ s, t0: this.time, life, size, opacity, grow });
   }
-  muzzle(pos) {
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex.flash, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
-    s.position.set(pos[0], pos[1], pos[2]); s.scale.setScalar(0.35);
-    this.group.add(s); this.puffs.push({ s, t0: this.time, life: 0.05, size: 0.35, opacity: 1, grow: 0 });
+  muzzle(pos, light = true) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.tex.muzzle, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false, rotation: Math.random() * 6, color: new THREE.Color(2.5, 2.5, 2.5) }));
+    s.position.set(pos[0], pos[1], pos[2]); s.scale.setScalar(0.45);
+    this.group.add(s); this.puffs.push({ s, t0: this.time, life: 0.05, size: 0.45, opacity: 1, grow: 0 });
+    if (light) this.flashLight(pos, 1);
   }
   explosion(pos, type) {
     if (type === 'smoke') return;
@@ -129,9 +197,27 @@ export class Effects {
     } else this.bombMesh.visible = false;
   }
   clearDecals() { for (const h of this.holes) h.visible = false; }
-  update(dt) {
+  update(dt, cam) {
     this.time += dt;
-    for (const t of this.tracers) if (t.l.visible && this.time > t.until) t.l.visible = false;
+    // tracer streaks travel at ~380 m/s, 4 m long
+    const cp = cam ? cam.position : null;
+    for (const t of this.tracers) {
+      if (!t.l.visible) continue;
+      t.t += dt;
+      const head = Math.min(t.len, t.t * 380), tail = Math.max(0, head - Math.min(4, t.len * 0.5));
+      if (tail >= t.len - 0.01 || !cp) { t.l.visible = false; continue; }
+      const a = t.l.geometry.attributes.position.array;
+      const h = _v1.copy(t.dir).multiplyScalar(head).add(t.from), tl = _v2.copy(t.dir).multiplyScalar(tail).add(t.from);
+      const mid = _v3.copy(h).add(tl).multiplyScalar(0.5);
+      const side = _v4.subVectors(mid, cp).cross(t.dir).normalize().multiplyScalar(Math.max(0.012, mid.distanceTo(cp) * 0.0016));
+      a[0] = tl.x - side.x; a[1] = tl.y - side.y; a[2] = tl.z - side.z; a[3] = h.x - side.x; a[4] = h.y - side.y; a[5] = h.z - side.z;
+      a[6] = h.x + side.x; a[7] = h.y + side.y; a[8] = h.z + side.z; a[9] = tl.x + side.x; a[10] = tl.y + side.y; a[11] = tl.z + side.z;
+      t.l.geometry.attributes.position.needsUpdate = true;
+      t.l.material.uniforms.alpha.value = t.alpha;
+    }
+    this.stepPool(this.sparks, dt, 9.8, true);
+    this.stepPool(this.drops, dt, 9.8, false);
+    if (this.mLight) { this.mLightT -= dt; this.mLight.intensity = this.mLightT > 0 ? this.mLight.intensity * 0.6 : 0; }
     const keep = [];
     for (const p of this.puffs) {
       const a = (this.time - p.t0) / p.life;
